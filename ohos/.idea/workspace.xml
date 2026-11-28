@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ChangeListManager">
+    <list default="true" id="5de7db94-c113-48f1-ba98-b190e81b0ea4" name="更改" comment="">
+      <change beforePath="$PROJECT_DIR$/../.trellis/spec/backend/ohos-runtime.md" beforeDir="false" afterPath="$PROJECT_DIR$/../.trellis/spec/backend/ohos-runtime.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../.trellis/spec/backend/portable-runtime.md" beforeDir="false" afterPath="$PROJECT_DIR$/../.trellis/spec/backend/portable-runtime.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../.trellis/workspace/lichengyu/index.md" beforeDir="false" afterPath="$PROJECT_DIR$/../.trellis/workspace/lichengyu/index.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../.trellis/workspace/lichengyu/journal-1.md" beforeDir="false" afterPath="$PROJECT_DIR$/../.trellis/workspace/lichengyu/journal-1.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../AGENTS.md" beforeDir="false" afterPath="$PROJECT_DIR$/../AGENTS.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../assets/app_icon.png" beforeDir="false" afterPath="$PROJECT_DIR$/../assets/app_icon.png" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../lib/main.dart" beforeDir="false" afterPath="$PROJECT_DIR$/../lib/main.dart" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/compiler/compiler.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../native/compiler/compiler.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/compiler/include/qfli_compiler.h" beforeDir="false" afterPath="$PROJECT_DIR$/../native/compiler/include/qfli_compiler.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/portable/include/qfli_wasm.h" beforeDir="false" afterPath="$PROJECT_DIR$/../native/portable/include/qfli_wasm.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/portable/wasm_runtime.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../native/portable/wasm_runtime.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/toolchain/tests/ohos-portable-bridge-regression.py" beforeDir="false" afterPath="$PROJECT_DIR$/../native/toolchain/tests/ohos-portable-bridge-regression.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../native/toolchain/tests/portable-curriculum-regression.py" beforeDir="false" afterPath="$PROJECT_DIR$/../native/toolchain/tests/portable-curriculum-regression.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/AppScope/app.json5" beforeDir="false" afterPath="$PROJECT_DIR$/AppScope/app.json5" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/AppScope/resources/base/media/app_icon.png" beforeDir="false" afterPath="$PROJECT_DIR$/AppScope/resources/base/media/app_icon.png" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/build-profile.json5" beforeDir="false" afterPath="$PROJECT_DIR$/build-profile.json5" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/build-profile.json5" beforeDir="false" afterPath="$PROJECT_DIR$/entry/build-profile.json5" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/cpp/qfli_ohos_portable.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/cpp/qfli_ohos_portable.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/cpp/types/libqfli_ohos_runner/index.d.ts" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/cpp/types/libqfli_ohos_runner/index.d.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/ets/entryability/EntryAbility.ets" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/ets/entryability/EntryAbility.ets" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/ets/pages/Index.ets" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/ets/pages/Index.ets" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/ets/plugins/QfliCNative.ets" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/ets/plugins/QfliCNative.ets" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/entry/src/main/module.json5" beforeDir="false" afterPath="$PROJECT_DIR$/entry/src/main/module.json5" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$/.." />
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 1,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3KXZB6Kld2TycZsENMGY02VZVWX" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;Application.entry.executor&quot;: &quot;Debug&quot;,
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;ace.nodejs.version&quot;: &quot;24.14.1&quot;,
+    &quot;acl.Permissions.Warn&quot;: &quot;false&quot;,
+    &quot;externalSoLibrary&quot;: &quot;{\&quot;libc++_shared.so\&quot;:[],\&quot;libapp.so\&quot;:[]}&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
+    &quot;last_opened_file_path&quot;: &quot;D:/MyNewProjects/qfli_lua/ohos&quot;
+  },
+  &quot;keyToStringList&quot;: {
+    &quot;reqPermissions&quot;: [
+      &quot;ohos.permission.READ_PASTEBOARD&quot;
+    ]
+  }
+}</component>
+  <component name="RunManager" selected="Application.entry">
+    <configuration name="entry" type="HotReLoadTask" factoryName="Hot Reload">
+      <MODULE_NAME />
+      <REINSTALL_APPLICATION>true</REINSTALL_APPLICATION>
+      <ENVIRONMENT_VARIABLES>[]</ENVIRONMENT_VARIABLES>
+      <DEBUG_LINE_ENABLE_DATA>false</DEBUG_LINE_ENABLE_DATA>
+      <AUTO_DEPENDENCIES_DATA>true</AUTO_DEPENDENCIES_DATA>
+      <WEB_VIEW_DEBUG>false</WEB_VIEW_DEBUG>
+      <INSTALL_FLAGS_CONFIG_KEY />
+      <LAUNCH_FLAGS_CONFIG_KEY />
+      <LAUNCH_ABILITY_CONFIG_TYPE>默认 Ability</LAUNCH_ABILITY_CONFIG_TYPE>
+      <LAUNCH_ABILITY_CONFIG_VALUE />
+      <SYMBOL_DIRS>[]</SYMBOL_DIRS>
+      <DEBUGGER_TYPE>Detect Automatically</DEBUGGER_TYPE>
+      <MULTI_HAP_MODULE_DATA>[]</MULTI_HAP_MODULE_DATA>
+      <SHOW_STATIC_VARIABLES>true</SHOW_STATIC_VARIABLES>
+      <LOGGING_TARGET_CHANNELS>lldb process:gdb-remote packets</LOGGING_TARGET_CHANNELS>
+      <USER_POST_ATTACH_COMMANDS>[]</USER_POST_ATTACH_COMMANDS>
+      <USER_STARTUP_COMMANDS>[]</USER_STARTUP_COMMANDS>
+      <ETS_SOURCE_PARIS>[]</ETS_SOURCE_PARIS>
+      <DEPLOY_MULTI_HAP>false</DEPLOY_MULTI_HAP>
+      <ALL_MODULES>false</ALL_MODULES>
+      <ASAN_ENABLE_DATA>false</ASAN_ENABLE_DATA>
+      <TSAN_ENABLE_DATA>false</TSAN_ENABLE_DATA>
+      <ERROR_INFO_ENHANCE_ENABLE_DATA>false</ERROR_INFO_ENHANCE_ENABLE_DATA>
+      <MULTI_THREAD_CHECK_SELECTED_DATA>false</MULTI_THREAD_CHECK_SELECTED_DATA>
+      <UBSAN_ENABLE_DATA>false</UBSAN_ENABLE_DATA>
+      <HWASAN_ENABLE_DATA>false</HWASAN_ENABLE_DATA>
+      <BINXO_ENABLE_DATA>false</BINXO_ENABLE_DATA>
+      <BLACK_COVERAGE_ENABLE_DATA>false</BLACK_COVERAGE_ENABLE_DATA>
+      <HOT_RELOAD_MODULE_NAME>entry</HOT_RELOAD_MODULE_NAME>
+      <method v="2">
+        <option name="Build.Hvigor.HotReloadBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="entry" type="OhosDebugTask" factoryName="OpenHarmony App">
+      <MODULE_NAME>entry</MODULE_NAME>
+      <REINSTALL_APPLICATION>true</REINSTALL_APPLICATION>
+      <ENVIRONMENT_VARIABLES>[]</ENVIRONMENT_VARIABLES>
+      <DEBUG_LINE_ENABLE_DATA>false</DEBUG_LINE_ENABLE_DATA>
+      <AUTO_DEPENDENCIES_DATA>true</AUTO_DEPENDENCIES_DATA>
+      <WEB_VIEW_DEBUG>false</WEB_VIEW_DEBUG>
+      <INSTALL_FLAGS_CONFIG_KEY />
+      <LAUNCH_FLAGS_CONFIG_KEY />
+      <LAUNCH_ABILITY_CONFIG_TYPE>默认 Ability</LAUNCH_ABILITY_CONFIG_TYPE>
+      <LAUNCH_ABILITY_CONFIG_VALUE />
+      <SYMBOL_DIRS>[]</SYMBOL_DIRS>
+      <DEBUGGER_TYPE>Detect Automatically</DEBUGGER_TYPE>
+      <MULTI_HAP_MODULE_DATA>[]</MULTI_HAP_MODULE_DATA>
+      <SHOW_STATIC_VARIABLES>true</SHOW_STATIC_VARIABLES>
+      <LOGGING_TARGET_CHANNELS>lldb process:gdb-remote packets</LOGGING_TARGET_CHANNELS>
+      <USER_POST_ATTACH_COMMANDS>[]</USER_POST_ATTACH_COMMANDS>
+      <USER_STARTUP_COMMANDS>[]</USER_STARTUP_COMMANDS>
+      <ETS_SOURCE_PARIS>[]</ETS_SOURCE_PARIS>
+      <DEPLOY_MULTI_HAP>false</DEPLOY_MULTI_HAP>
+      <ALL_MODULES>false</ALL_MODULES>
+      <ASAN_ENABLE_DATA>false</ASAN_ENABLE_DATA>
+      <TSAN_ENABLE_DATA>false</TSAN_ENABLE_DATA>
+      <ERROR_INFO_ENHANCE_ENABLE_DATA>false</ERROR_INFO_ENHANCE_ENABLE_DATA>
+      <MULTI_THREAD_CHECK_SELECTED_DATA>false</MULTI_THREAD_CHECK_SELECTED_DATA>
+      <UBSAN_ENABLE_DATA>false</UBSAN_ENABLE_DATA>
+      <HWASAN_ENABLE_DATA>false</HWASAN_ENABLE_DATA>
+      <BINXO_ENABLE_DATA>false</BINXO_ENABLE_DATA>
+      <BLACK_COVERAGE_ENABLE_DATA>false</BLACK_COVERAGE_ENABLE_DATA>
+      <method v="2">
+        <option name="Build.Hvigor.BeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="默认任务">
+      <changelist id="5de7db94-c113-48f1-ba98-b190e81b0ea4" name="更改" comment="" />
+      <created>1791705734698</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1791705734698</updated>
+    </task>
+    <servers />
+  </component>
+</project>
