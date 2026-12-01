@@ -16,7 +16,7 @@ Forge 不显示联网产品的 AI 入口。
 云构建按提交号检出 core。
 更新 UI 时，请同时更新工作流和兼容脚本的版本。
 
-本地测试通过。
+构建和测试只在 GitHub 运行。
 本轮云构建详情见项目状态记录。
 记录位置为 `.trellis/PROJECT_STATUS.md`。
 
@@ -43,7 +43,7 @@ Forge 不显示联网产品的 AI 入口。
 上述记录不包含本次新增的单文件版本。
 新增版本仍需通过云端构建。
 
-## 最近一次云构建
+## 历史云构建（2026-11-20）
 
 运行编号为 `44797136694`。
 运行时间为 2026 年 11 月 20 日（UTC）。
@@ -59,20 +59,64 @@ Forge 不显示联网产品的 AI 入口。
 SHA256SUMS 格式通过校验。
 未下载完整产物或重算载荷哈希。
 
-## 产物范围
+## 桌面独立下载（待云端验证）
+
+桌面包按格式分别上传。
+上传步骤使用 `archive: false`。
+上传步骤省略 `name`。
+GitHub 使用文件名标识原始产物。
+GitHub 不再添加外层 ZIP。
+
+| 平台 | 原始产物文件名 | 文件格式 | 签名状态 |
+| --- | --- | --- | --- |
+| Windows | `qfli-forge-windows-x64-setup.exe` | Inno Setup 安装器 | 未签名 |
+| Windows | `qfli-forge-windows-x64-portable.exe` | NSIS 单文件启动器 | 未签名 |
+| Windows | `qfli-forge-windows-x64.zip` | 免安装 ZIP | 未签名 |
+| Linux | `qfli-forge-linux-x64.deb` | dpkg-deb 安装包 | 未签名 |
+| Linux | `qfli-forge-linux-x64.tar.gz` | 免安装 tar.gz | 未签名 |
+| Linux | `qfli-forge-linux-x64.AppImage` | 单文件 AppImage | 未签名 |
+| macOS | `QFLIForge-macos-universal.dmg` | hdiutil 磁盘映像 | ad hoc 签名，未公证 |
+
+每个平台另传一个证据 ZIP。
+
+| 平台 | 证据产物名称 |
+| --- | --- |
+| Windows | `app-windows-x64-evidence` |
+| Linux | `app-linux-x64-evidence` |
+| macOS | `app-macos-universal-evidence` |
+
+每个证据 ZIP 只含四个文件。
+文件为 `SHA256SUMS`、`SIGNING.txt`、`provenance.json` 和 `LICENSE`。
+`LICENSE` 保存本仓库的 GPL 第 3 版文本。
+
+成功的全量运行预计产生 14 个应用产物。
+其中有七个桌面包和三个证据 ZIP。
+另外四个是移动端产物。
+全量运行还产生七个 Flutter 归档。
+两类共计 21 个产物。
+此数量不含独立 native 产物。
+定向运行只生成所选平台的产物。
+`compression-level: 0` 只控制 ZIP 压缩级别。它不同于 `archive: false`。
+
+运行 `46179847862` 于 2026 年 11 月 28 日成功。
+它验证提交 `e3bc51a` 的旧上传方式。
+该运行有七个应用产物和七个 Flutter 归档。
+它还有 14 个 native、切片或日志产物。
+该运行不验证本次独立上传改动。
+
+## 移动端产物
+
+移动端仍使用原有产物名称和归档行为。
 
 | 产物名称 | 安装包文件 | 签名状态 |
 | --- | --- | --- |
 | `app-android-arm64-v8a` | `qfli-forge-android-arm64-v8a-test-signed.apk` | 临时调试密钥 |
 | `app-android-x86_64` | `qfli-forge-android-x86_64-test-signed.apk` | 临时调试密钥 |
-| `app-windows-x64` | `qfli-forge-windows-x64-setup.exe`、`qfli-forge-windows-x64.zip`、`qfli-forge-windows-x64-portable.exe` | 未签名 |
-| `app-linux-x64` | `qfli-forge-linux-x64.deb`、`qfli-forge-linux-x64.tar.gz`、`qfli-forge-linux-x64.AppImage` | 未签名 |
-| `app-macos-universal` | `QFLIForge-macos-universal.dmg` | ad hoc 签名，未公证 |
 | `app-ios-arm64-unsigned` | `QFLIForge-ios-arm64-unsigned.ipa`、`QFLIForge-ios-arm64-unsigned.xcarchive.zip` | 未签名 |
 | `app-ohos-arm64-unsigned` | `qfli-forge-ohos-arm64-unsigned.hap`、`qfli-forge-ohos-arm64-unsigned.app` | 未签名 |
 
-每个产物还包含 `SHA256SUMS`、`SIGNING.txt`、`provenance.json` 和 `LICENSE`。
-`LICENSE` 是本仓库的 GNU GPL 第 3 版许可证文本。
+移动端 ZIP 同时包含安装包和证据。
+证据包括摘要、签名说明、来源清单和许可证。
 OHOS 产物另含 `hap-contents.json`。
 
 ## Native 依赖工作流
@@ -121,7 +165,12 @@ download-artifact 使用 v8.0.2。
 2. 选择 **Application installers**。
 3. 打开运行记录。
 4. 在 **Artifacts** 中下载目标产物。
-5. 解压下载的 ZIP。
+5. 按文件格式打开或解压。
+
+桌面安装包没有额外的外层 ZIP。
+直接运行 EXE，或使用 DEB、DMG 和 AppImage。
+桌面 ZIP 与 tar.gz 本身仍须解压。
+证据 ZIP 和移动端 ZIP 须先解压。
 
 运行摘要也提供每个产物的下载链接。
 只有完成上传的任务才提供下载。
@@ -290,7 +339,8 @@ CI 通过 `QFLI_CC` 和 `QFLI_CXX` 选择 GCC。
 打包前上传 `flutter-build-<platform>`。
 Android 名称附加 ABI，避免并行上传冲突。
 每份产物保留 7 天。
-最终 `app-*` 安装包仍保留 30 天。
+最终应用产物保留 30 天。
+桌面原始文件和证据 ZIP 均保留 30 天。
 
 归档只包含 release 输出，不含 SDK 或构建缓存。
 归档使用 tar.gz，保留权限和符号链接。

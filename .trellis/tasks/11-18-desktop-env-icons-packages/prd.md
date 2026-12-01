@@ -19,10 +19,13 @@ single-file edition. The workflow actions run on Node.js 24.
 
 - R1 Node.js 24: every action of `app-installers.yml` and
   `native-artifacts.yml` runs on Node.js 24.
-- R2 Single-file editions: `qfli-forge-windows-x64-portable.exe` and
-  `qfli-forge-linux-x64.AppImage`. The existing packages stay.
-- R3 Names: the job names and the README state that x64 equals x86_64. No
-  artifact and no package file gets a new name.
+- R2 Desktop downloads: Windows publishes separate setup, portable EXE and
+  ZIP files. Linux publishes separate DEB, tar.gz and AppImage files. macOS
+  keeps its existing DMG only. Each format keeps its package filename and
+  packaging tool. GitHub adds no outer ZIP to these seven downloads.
+- R3 Names: the job names and README state that x64 equals x86_64. Raw desktop
+  GitHub artifact names equal their package filenames because the upload omits
+  `name` and sets `archive: false`.
 - R4 Environment page on Windows, Linux and macOS: the compiler in use, the
   preferred compiler family, the toolchain directory. The application has an
   entry to the page.
@@ -67,13 +70,43 @@ Clang installation; its GCC requirement is not closed.
 - A report states what a real computer or a cloud run verified, and what
   nobody verified.
 
+## Separate desktop downloads (accepted 2026-12-01)
+
+The user accepted separate install and portable formats with no extra outer
+ZIP. Existing packaging tools remain unchanged. macOS publishes its existing
+DMG only. Do not add a `.pkg` or an `.app` ZIP.
+
+Raw desktop artifact names equal these filenames:
+
+- `qfli-forge-windows-x64-setup.exe`
+- `qfli-forge-windows-x64-portable.exe`
+- `qfli-forge-windows-x64.zip`
+- `qfli-forge-linux-x64.deb`
+- `qfli-forge-linux-x64.tar.gz`
+- `qfli-forge-linux-x64.AppImage`
+- `QFLIForge-macos-universal.dmg`
+
+Each platform also uploads one evidence ZIP: `app-windows-x64-evidence`,
+`app-linux-x64-evidence`, and `app-macos-universal-evidence`. Each evidence
+ZIP contains only `SHA256SUMS`, `SIGNING.txt`, `provenance.json`, and `LICENSE`.
+A successful all-target cloud run is expected to produce 14 application
+artifacts: seven raw desktop files, three evidence ZIPs, and four mobile
+artifacts. It is also expected to produce seven Flutter build archives, for 21
+application and Flutter artifacts total. Separate native artifacts are excluded
+from this count. Run `46179847862` is dated baseline evidence for the old
+seven-application and seven-Flutter grouped schema, not evidence for this
+contract.
+
 ## Acceptance criteria
 
 - [ ] The cloud run on the pushed commit ends with all jobs `success` and
       shows no Node.js 20 annotation.
-- [ ] `app-windows-x64` holds the setup program, the zip and the portable
-      executable. `app-linux-x64` holds the `.deb`, the `.tar.gz` and the
-      AppImage. `SHA256SUMS` lists each package.
+- [ ] The run lists all seven raw desktop artifacts by the exact filenames
+      above. The three evidence artifact names and their four-file contents
+      match this contract. Mobile artifact names and formats stay unchanged.
+      `SHA256SUMS` lists every desktop package.
+- [ ] The run lists 14 application artifacts and seven Flutter build archives,
+      excluding separate native artifacts.
 - [ ] `python -m unittest discover -s tool/ci -p "test_*.py"` passes.
 - [ ] `python tool/icons/generate_app_icons.py --check` passes, and the two
       byte copies have the blob `4a004e995ec9534bbc36f1cb8830d5f2d65f6f44`.
