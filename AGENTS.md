@@ -10,6 +10,8 @@ The user approved this revision on 2026-12-02.
 - State an unknown once and identify the check and its owner.
 - Change a conclusion only when new evidence supports the change.
 - State the data coverage directly in product text.
+- Write user documentation in English `README.md` and Chinese files under `docs/`.
+- Keep build, test, CI, signing, and acceptance notes in `docs/development.md`.
 
 ## Commits and pull requests
 
@@ -57,6 +59,10 @@ The user approved this revision on 2026-12-02.
 - Send `/model newapi/gpt-6.1-sol`, then `/thinking max`, before assignment.
 - After a broken stream, HTTP 429, disconnect, or more than 100 turns,
   send `/new` and redispatch the complete task.
+- After three failed fresh-session retries for HTTP 429, Too Many Requests,
+  or a concurrency limit, switch the affected Pi to `newapi/deepseek-v4.1-flash`.
+- Redispatch the complete task after that switch.
+- Switch back to `newapi/gpt-6.1-sol` before starting its next task.
 - Include the repository, objective, acceptance criteria, and these rules in each assignment.
 - Use PowerShell for Herdr slash commands, or set `MSYS_NO_PATHCONV=1` in Git Bash.
 - This applies to `/new`, `/model`, and `/thinking`.
