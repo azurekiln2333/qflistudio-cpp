@@ -361,24 +361,61 @@ jobs:
           fi
       - name: Build and verify the installer and the single-file edition
         run: python tool/ci/package_app.py windows --output dist/app
-      - name: Upload Windows packages
-        id: upload
+      - name: Upload Windows setup package
+        id: upload_windows_setup
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-windows-x64
-          path: qfli_c/dist/app/
+          path: qfli_c/dist/app/qfli-forge-windows-x64-setup.exe
+          archive: false
           if-no-files-found: error
-          compression-level: 0
+          retention-days: 30
+      - name: Upload Windows portable package
+        id: upload_windows_portable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: qfli_c/dist/app/qfli-forge-windows-x64-portable.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Windows ZIP package
+        id: upload_windows_zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: qfli_c/dist/app/qfli-forge-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Windows evidence
+        id: upload_windows_evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-windows-x64-evidence
+          path: |
+            qfli_c/dist/app/SHA256SUMS
+            qfli_c/dist/app/SIGNING.txt
+            qfli_c/dist/app/provenance.json
+            qfli_c/dist/app/LICENSE
+          if-no-files-found: error
           retention-days: 30
       - name: Describe download
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          SETUP_ARTIFACT_URL: ${{ steps.upload_windows_setup.outputs.artifact-url }}
+          PORTABLE_ARTIFACT_URL: ${{ steps.upload_windows_portable.outputs.artifact-url }}
+          ZIP_ARTIFACT_URL: ${{ steps.upload_windows_zip.outputs.artifact-url }}
+          EVIDENCE_ARTIFACT_URL: ${{ steps.upload_windows_evidence.outputs.artifact-url }}
         run: |
           # shellcheck disable=SC2016
           # Render Markdown backticks literally, without shell substitution.
           {
             echo '### Windows x64 (x86_64)'
-            echo "[Download setup program, portable ZIP and single-file edition]($ARTIFACT_URL) (retained for 30 days)."
+            echo ''
+            echo 'Package downloads (each retained for 30 days):'
+            echo ''
+            echo "- [qfli-forge-windows-x64-setup.exe]($SETUP_ARTIFACT_URL)"
+            echo "- [qfli-forge-windows-x64-portable.exe]($PORTABLE_ARTIFACT_URL)"
+            echo "- [qfli-forge-windows-x64.zip]($ZIP_ARTIFACT_URL)"
+            echo "- [Checksums, signing, provenance and license]($EVIDENCE_ARTIFACT_URL) (retained for 30 days)."
+            echo ''
             echo 'Unsigned: Windows SmartScreen can warn before the installer or the single file starts.'
             echo '`qfli-forge-windows-x64-setup.exe` installs the application.'
             echo '`qfli-forge-windows-x64.zip` holds the application files for a manual copy.'
@@ -444,24 +481,61 @@ jobs:
         run: python3 tool/ci/fetch_appimage_tools.py --output "$RUNNER_TEMP/appimage-tools"
       - name: Build and verify the Debian package, the archive and the AppImage
         run: python3 tool/ci/package_app.py linux --output dist/app
-      - name: Upload Linux packages
-        id: upload
+      - name: Upload Linux Debian package
+        id: upload_linux_deb
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-linux-x64
-          path: qfli_c/dist/app/
+          path: qfli_c/dist/app/qfli-forge-linux-x64.deb
+          archive: false
           if-no-files-found: error
-          compression-level: 0
+          retention-days: 30
+      - name: Upload Linux tar.gz package
+        id: upload_linux_tar_gz
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: qfli_c/dist/app/qfli-forge-linux-x64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Linux AppImage package
+        id: upload_linux_appimage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: qfli_c/dist/app/qfli-forge-linux-x64.AppImage
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload Linux evidence
+        id: upload_linux_evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-linux-x64-evidence
+          path: |
+            qfli_c/dist/app/SHA256SUMS
+            qfli_c/dist/app/SIGNING.txt
+            qfli_c/dist/app/provenance.json
+            qfli_c/dist/app/LICENSE
+          if-no-files-found: error
           retention-days: 30
       - name: Describe download
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          DEB_ARTIFACT_URL: ${{ steps.upload_linux_deb.outputs.artifact-url }}
+          TAR_GZ_ARTIFACT_URL: ${{ steps.upload_linux_tar_gz.outputs.artifact-url }}
+          APPIMAGE_ARTIFACT_URL: ${{ steps.upload_linux_appimage.outputs.artifact-url }}
+          EVIDENCE_ARTIFACT_URL: ${{ steps.upload_linux_evidence.outputs.artifact-url }}
         run: |
           # shellcheck disable=SC2016
           # Render Markdown backticks literally, without shell substitution.
           {
             echo '### Linux x64 (x86_64)'
-            echo "[Download Debian package, tar.gz bundle and AppImage]($ARTIFACT_URL) (retained for 30 days)."
+            echo ''
+            echo 'Package downloads (each retained for 30 days):'
+            echo ''
+            echo "- [qfli-forge-linux-x64.deb]($DEB_ARTIFACT_URL)"
+            echo "- [qfli-forge-linux-x64.tar.gz]($TAR_GZ_ARTIFACT_URL)"
+            echo "- [qfli-forge-linux-x64.AppImage]($APPIMAGE_ARTIFACT_URL)"
+            echo "- [Checksums, signing, provenance and license]($EVIDENCE_ARTIFACT_URL) (retained for 30 days)."
+            echo ''
             echo 'Unsigned: the Debian package, the tar.gz bundle and the AppImage carry no signature.'
             echo 'Built on Ubuntu 24.04; the package dependencies come from that release.'
             echo '`qfli-forge-linux-x64.deb` installs the application with apt.'
@@ -530,21 +604,38 @@ jobs:
       - name: Build and verify the disk image
         run: python3 tool/ci/package_app.py macos --output dist/app
       - name: Upload macOS disk image
-        id: upload
+        id: upload_macos_dmg
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-macos-universal
-          path: qfli_c/dist/app/
+          path: qfli_c/dist/app/QFLIForge-macos-universal.dmg
+          archive: false
           if-no-files-found: error
-          compression-level: 0
+          retention-days: 30
+      - name: Upload macOS evidence
+        id: upload_macos_evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-macos-universal-evidence
+          path: |
+            qfli_c/dist/app/SHA256SUMS
+            qfli_c/dist/app/SIGNING.txt
+            qfli_c/dist/app/provenance.json
+            qfli_c/dist/app/LICENSE
+          if-no-files-found: error
           retention-days: 30
       - name: Describe download
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          DMG_ARTIFACT_URL: ${{ steps.upload_macos_dmg.outputs.artifact-url }}
+          EVIDENCE_ARTIFACT_URL: ${{ steps.upload_macos_evidence.outputs.artifact-url }}
         run: |
           {
             echo '### macOS universal'
-            echo "[Download disk image]($ARTIFACT_URL) (retained for 30 days)."
+            echo ''
+            echo 'Package downloads (each retained for 30 days):'
+            echo ''
+            echo "- [QFLIForge-macos-universal.dmg]($DMG_ARTIFACT_URL)"
+            echo "- [Checksums, signing, provenance and license]($EVIDENCE_ARTIFACT_URL) (retained for 30 days)."
+            echo ''
             echo 'Ad hoc signed, not notarized: Gatekeeper blocks the first start until the user allows it.'
             echo 'The application compiles with a host clang from PATH. The user interface was not tested.'
           } >> "$GITHUB_STEP_SUMMARY"
