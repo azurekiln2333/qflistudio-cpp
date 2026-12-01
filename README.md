@@ -57,6 +57,6 @@ HarmonyOS requests clipboard access when you paste text.
 ## License
 
 QFLIForge uses the [GNU General Public License v3.0](LICENSE).
-Third-party components keep their own licenses, listed with the [dependency declarations](pubspec.yaml).
+Third-party components keep their own licenses. See the [component license notes](docs/development.md#third-party-components).
 
 Developer documentation: [docs/development.md](docs/development.md)
