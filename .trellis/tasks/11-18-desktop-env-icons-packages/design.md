@@ -86,13 +86,28 @@ change applies at the next run.
 - The network use exists on desktop only. Android, iOS, OHOS and the web
   report `supported == false`, and no member acts.
 
-## Single-file editions
+## Single-file editions and separate downloads
 
 - Windows: `qfli-forge-windows-x64-portable.exe`. A launcher unpacks the
   bundle once into `%LOCALAPPDATA%\QFLIForge\portable\<build id>\` and starts
   the application. It shows no wizard. Proposed tool: NSIS.
 - Linux: `qfli-forge-linux-x64.AppImage`. `appimagetool` and the type-2
   runtime are pinned by a versioned address and a SHA-256.
+- Windows publishes three separate raw downloads: the setup EXE, the portable
+  EXE, and the ZIP. Linux publishes the DEB, tar.gz, and AppImage separately.
+  macOS publishes only `QFLIForge-macos-universal.dmg`. These are not wrapped
+  in an additional GitHub artifact ZIP. The existing packaging tool handles
+  each format.
+- The seven raw desktop uploads omit the `name` input and set `archive: false`.
+  GitHub therefore names each artifact after its filename:
+  `qfli-forge-windows-x64-setup.exe`, `qfli-forge-windows-x64-portable.exe`,
+  `qfli-forge-windows-x64.zip`, `qfli-forge-linux-x64.deb`,
+  `qfli-forge-linux-x64.tar.gz`, `qfli-forge-linux-x64.AppImage`, and
+  `QFLIForge-macos-universal.dmg`.
+- Evidence remains grouped by platform in three ZIP artifacts named
+  `app-windows-x64-evidence`, `app-linux-x64-evidence`, and
+  `app-macos-universal-evidence`. Each contains only `SHA256SUMS`,
+  `SIGNING.txt`, `provenance.json`, and `LICENSE`.
 - Both packages are unsigned. `SIGNING.txt` and `SHA256SUMS` list them.
 - macOS keeps the `.dmg`. An `.app` in a `.dmg` is already one file to copy.
 
@@ -119,8 +134,9 @@ new major versions.
 ## Names
 
 x64, x86_64 and AMD64 name one architecture. Android uses the ABI name
-`x86_64`. Flutter desktop uses `x64`. The job names show `x64 (x86_64)`. No
-artifact and no package file gets a new name, so existing links stay valid.
+`x86_64`. Flutter desktop uses `x64`. The job names show `x64 (x86_64)`.
+The raw desktop artifact names are the package filenames listed above. Mobile
+and Flutter artifact names remain unchanged.
 
 ## Integration
 

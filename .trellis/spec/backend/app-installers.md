@@ -112,24 +112,44 @@ SHA-256 sidecar before extraction. It writes the record that
 
 ### Output
 
-Every job writes `dist/app/` and uploads that directory.
+Every packaging job writes `dist/app/`.
+Desktop jobs upload seven package files separately without an outer ZIP.
+Each raw upload sets `archive: false` and omits `name`.
+The pinned action names the artifact after the single uploaded filename.
+The three evidence uploads retain ZIP archiving.
+Mobile jobs continue uploading their complete output directories.
 
 | Artifact | Package files | Signing |
 | --- | --- | --- |
 | `app-android-<abi>` | `qfli-forge-android-<abi>-test-signed.apk` | ephemeral debug key |
-| `app-windows-x64` | `qfli-forge-windows-x64-setup.exe`, `qfli-forge-windows-x64.zip`, `qfli-forge-windows-x64-portable.exe` | unsigned |
-| `app-linux-x64` | `qfli-forge-linux-x64.deb`, `qfli-forge-linux-x64.tar.gz`, `qfli-forge-linux-x64.AppImage` | unsigned |
-| `app-macos-universal` | `QFLIForge-macos-universal.dmg` | ad hoc, not notarized |
+| `qfli-forge-windows-x64-setup.exe` | same single file, Inno Setup | unsigned |
+| `qfli-forge-windows-x64-portable.exe` | same single file, NSIS | unsigned |
+| `qfli-forge-windows-x64.zip` | same single file, portable ZIP | unsigned |
+| `qfli-forge-linux-x64.deb` | same single file, dpkg-deb | unsigned |
+| `qfli-forge-linux-x64.tar.gz` | same single file, portable tar archive | unsigned |
+| `qfli-forge-linux-x64.AppImage` | same single file, AppImage | unsigned |
+| `QFLIForge-macos-universal.dmg` | same single file, hdiutil | ad hoc, not notarized |
 | `app-ios-arm64-unsigned` | `QFLIForge-ios-arm64-unsigned.ipa`, `QFLIForge-ios-arm64-unsigned.xcarchive.zip` | unsigned |
 | `app-ohos-arm64-unsigned` | `qfli-forge-ohos-arm64-unsigned.hap`, `qfli-forge-ohos-arm64-unsigned.app` | unsigned |
 
-- Each directory also holds `SHA256SUMS`, `SIGNING.txt`, `provenance.json` and
-  a copy of the repository `LICENSE`. The OHOS directory adds
-  `hap-contents.json`.
+- The desktop evidence artifacts are `app-windows-x64-evidence`,
+  `app-linux-x64-evidence`, and `app-macos-universal-evidence`.
+  Each lists exactly four paths: `SHA256SUMS`, `SIGNING.txt`, `provenance.json`,
+  and a copy of the repository `LICENSE`. No installer payload is repeated.
+- Mobile archives include those four records beside their packages.
+  The OHOS archive also includes `hap-contents.json`.
 - `package_app.py` lists only the package files in `SHA256SUMS`.
   `ohos_build.py` lists every file of the directory.
-- Upload options: `if-no-files-found: error`, `compression-level: 0`,
-  `retention-days: 30`.
+- All application uploads keep `if-no-files-found: error` and `retention-days: 30`.
+  Raw desktop uploads omit `compression-level`.
+  Evidence uses default ZIP archiving and compression.
+  Mobile uploads retain `compression-level: 0`, which still creates a ZIP.
+- A successful all-target run is expected to produce fourteen application artifacts:
+  seven raw desktop files, three evidence ZIPs, and four mobile artifacts.
+  Seven Flutter archives bring the application/Flutter total to twenty-one.
+  Separate native artifacts are excluded. Targeted runs have smaller output sets.
+  This contract awaits a new exact-revision cloud run.
+  Baseline `46179847862` validated the old grouped uploads only.
 - `provenance.json` records `applicationCommit`, `coreCommit`,
   `flutterCommit`, `flutterVersion`, `nativeRunId`, `runUrl`, `signing`, `nativeInput`, `packages`,
   `validation` and `deviceRuntimeVerified: false`.
@@ -177,9 +197,11 @@ Every job writes `dist/app/` and uploads that directory.
 
 ## 5. Good / Base / Bad Cases
 
-- Good: all jobs of the run on the pushed commit conclude `success`, the
-  artifact list holds the seven names, and the report states the signing state
-  and the untested device execution.
+- Good: the all-target run on the pushed commit concludes `success`.
+  It contains fourteen application artifacts: seven exact raw filenames,
+  three four-file evidence ZIPs, and four mobile archives.
+  Seven Flutter archives bring the count to twenty-one, excluding native artifacts.
+  Targeted runs have smaller sets. The report states signing and device-execution status.
 - Base: helper tests and workflow checks pass in GitHub Actions. Platform
   builds remain pending. Report the packages as not verified.
 - Bad: call an unsigned IPA or HAP installable, report device execution from a
@@ -238,9 +260,10 @@ alone must never satisfy this contract.
   without a required entry).
 - The workflow YAML parses and holds the jobs `android`, `windows`, `linux`,
   `macos`, `ios`, `ohos`.
-- Cloud: all validation, reusable-native and platform jobs conclude `success`
-  (Android runs once per ABI). The run lists seven `app-*` artifacts and seven
-  `flutter-build-*` artifacts, plus native dependencies, slices and diagnostics.
+- Cloud: all selected validation, reusable-native and platform jobs conclude `success`
+  (Android runs once per ABI). A full all-target run lists fourteen application
+  artifacts and seven `flutter-build-*` archives, plus any native artifacts.
+  Check the seven raw filenames and the three evidence archives separately.
 - Before each push: `git log github/main..HEAD` holds only CI commits. Author,
   committer and message hold no AI signature.
 
@@ -344,7 +367,9 @@ from another branch; it does not prove source equivalence. The coordinator must
 record that comparison. Reject reuse after any relevant input drift or expiry.
 
 A reuse run skips the reusable native job and still runs hosted validation plus
-all application jobs. Expect seven application and seven Flutter artifacts.
+all application jobs. The 2026-11-27 schema produced seven application artifacts
+and seven Flutter archives. The separate-download contract now expects fourteen
+application artifacts and seven Flutter archives for a successful all-target run.
 Record the older native owner run separately. Do not claim new native artifacts
 or identical application/native commits. Native checksums are verified in the
 hosted mobile jobs before extraction.

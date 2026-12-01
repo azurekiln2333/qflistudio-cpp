@@ -1,5 +1,40 @@
 # Implementation plan
 
+## Separate-download implementation (2026-12-01)
+
+The user requested independent desktop package downloads.
+The temporary worktree is detached under `E:/MyNewProjects/Temp`.
+The main checkout and its unrelated changes remain untouched.
+
+- [x] Replace the three desktop directory uploads with seven raw file uploads.
+- [x] Use `archive: false` and each package filename as the artifact name.
+- [x] Add three evidence ZIPs with four explicit record paths each.
+- [x] Add separate package and evidence links to job summaries.
+- [x] Preserve existing packaging, mobile/Flutter uploads, action pins, and permissions.
+- [x] Independent source/diff review passed for the final workflow.
+- [x] Publish the reviewed workflow as `2dd49f2` under the user's commit/push authorization.
+- [ ] Verify the new artifact contract on GitHub-hosted runners.
+
+Application run `46720451625` validates the download change.
+The user subsequently required PR CI before merging code or workflow changes.
+Policy commit `0aab184` records that rule and the retained-worktree recycling procedure.
+Project records run `46724561312` passed for that policy commit.
+The `ci/pr-validation` follow-up adds missing PR triggers through a reviewed PR.
+
+A successful all-target run should contain fourteen application artifacts.
+Seven are raw desktop package files, three are evidence ZIPs, and four are mobile archives.
+Seven Flutter archives bring this count to twenty-one, excluding native artifacts.
+Evidence names are `app-windows-x64-evidence`, `app-linux-x64-evidence`,
+and `app-macos-universal-evidence`.
+Each contains only `SHA256SUMS`, `SIGNING.txt`, `provenance.json`, and `LICENSE`.
+
+Baseline run `46179847862` passed at `e3bc51a` with the old grouped upload schema.
+It does not validate the new upload behavior.
+No local build, test, lint, installation, artifact download, or cleanup occurred.
+Historical commands and grouped-artifact gates below remain dated planning evidence.
+Cloud-only policy and the new download contract override them.
+See `reports/desktop-download-split-2026-12-01.md` for the implementation record.
+
 ## Current checkpoint (2026-11-25)
 
 Coordinator merge `b5896d9` integrates the environment, icon and portable-package

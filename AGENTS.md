@@ -1,3 +1,74 @@
+# Repository collaboration rules
+
+These rules apply to every agent working in this repository.
+The user approved this revision on 2026-12-02.
+
+## Communication
+
+- Lead with the result, then cite file lines, command output, commits, or CI runs.
+- Use direct language and concrete evidence.
+- State an unknown once and identify the check and its owner.
+- Change a conclusion only when new evidence supports the change.
+- State the data coverage directly in product text.
+- Write user documentation in English `README.md` and Chinese files under `docs/`.
+- Keep build, test, CI, signing, and acceptance notes in `docs/development.md`.
+
+## Commits and pull requests
+
+- Commit each completed change separately.
+- Inspect `git status` before staging.
+- Stage only the files owned by the current change.
+- Preserve other agents' changes.
+- Use Conventional Commits with an English imperative subject.
+- Keep the subject at most 72 characters.
+- Omit AI attribution from commits and PR descriptions.
+- Push each completed commit to GitHub.
+- Publish code and workflow changes on a branch and open a PR to `main`.
+- Merge only after every PR CI workflow concludes `success`.
+- Documentation and Trellis-only changes may go directly to `main`.
+- Add `pull_request` triggers to build and test workflows when absent.
+- Track every push through GitHub Actions and fix failing jobs.
+- Read results with `gh run list`, `gh run view`, and GitHub API calls.
+- Report the exact commit, run ID, and conclusion.
+- Run builds, tests, lint, analysis, installs, and packaging only on GitHub-hosted runners.
+
+## Temporary paths and branch closure
+
+- Create temporary worktrees, repository copies, and temporary files only under
+  `E:/MyNewProjects/Temp/<repository>-<purpose>-<YYYYMMDD>`.
+- Keep temporary files out of repository roots, workspace roots, and user directories.
+- After validation and merge, move temporary material to
+  `E:/MyNewProjects/Temp/ARecyclerBin/`.
+- Run `git switch --detach` inside a worktree before moving it.
+- Use `git worktree move` to preserve the worktree registration.
+- Never delete files yourself. The user empties the recycling directory.
+- Keep only the `main` branch after closure.
+- After merge, move the worktree, then delete its local and remote branches.
+- Finish and merge an unmerged branch when its work is still needed.
+- For obsolete unmerged work, push an `archive/<branch-name>` tag before deleting its branches.
+- At closure, inspect all local and remote branches, worktrees, and open PRs.
+- Verify that `git branch -a` shows only `main` and its origin refs.
+- Verify that `gh pr list` is empty.
+- Verify that every workflow on the latest `main` commit concludes `success`.
+- Keep runtime state, caches, logs, downloads, and secrets out of commits.
+
+## Herdr coordination
+
+- Use `gpt-6-astra` with `ultra` or `xhigh` reasoning for the main agent.
+- Use `newapi/gpt-6.1-sol` with thinking `max` for same-workspace Pi agents.
+- Send `/model newapi/gpt-6.1-sol`, then `/thinking max`, before assignment.
+- After a broken stream, HTTP 429, disconnect, or more than 100 turns,
+  send `/new` and redispatch the complete task.
+- After three failed fresh-session retries for HTTP 429, Too Many Requests,
+  or a concurrency limit, switch the affected Pi to `newapi/deepseek-v4.1-flash`.
+- Redispatch the complete task after that switch.
+- Switch back to `newapi/gpt-6.1-sol` before starting its next task.
+- Include the repository, objective, acceptance criteria, and these rules in each assignment.
+- Use PowerShell for Herdr slash commands, or set `MSYS_NO_PATHCONV=1` in Git Bash.
+- This applies to `/new`, `/model`, and `/thinking`.
+- Without that setting, Git Bash rewrites `/new` to `D:/ProgramFiles/Git/new`.
+- Coordinate ownership and handoffs through Herdr.
+
 <!-- TRELLIS:START -->
 # Trellis Instructions
 
