@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths:
+      - docs/README.zh-CN.md
+      - docs/README.zh-TW.md
       - AGENTS.md
       - .trellis/PROJECT_STATUS.md
       - .trellis/spec/backend/app-installers.md
@@ -21,6 +23,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - docs/README.zh-CN.md
+      - docs/README.zh-TW.md
       - AGENTS.md
       - .trellis/PROJECT_STATUS.md
       - .trellis/spec/backend/app-installers.md
@@ -70,6 +74,11 @@ jobs:
       - name: Check agent rules with the inherited text baseline
         # The managed TRELLIS block and parent cloud rules each contain one inherited semicolon.
         run: python3 scripts/ste-lint-zh.py --baseline 2 AGENTS.md
+      - name: Check Chinese READMEs with no baseline
+        run: >-
+          python3 scripts/ste-lint-zh.py
+          docs/README.zh-CN.md
+          docs/README.zh-TW.md
       - name: Check project status with no baseline
         run: python3 scripts/ste-lint-zh.py .trellis/PROJECT_STATUS.md
       - name: Check cleanup and preservation records with no baseline
