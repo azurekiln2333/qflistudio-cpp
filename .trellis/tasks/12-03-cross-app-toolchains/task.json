@@ -1,0 +1,22 @@
+{
+  "id": "cross-app-toolchains",
+  "name": "cross-app-toolchains",
+  "title": "Implement the frozen C++ cross-app toolchain boundary",
+  "description": "Add the real Android PIE driver and universal extension, then connect the portable OHOS runtime to the pinned shared receiver and release gates.",
+  "status": "in_progress",
+  "dev_type": "fullstack",
+  "priority": "P1",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-03",
+  "completedAt": null,
+  "branch": "feat/cross-app-toolchains",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/qflistudio-cpp-cross-app-toolchains-20261203",
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "relatedFiles": [],
+  "notes": "User explicitly approved creation and continuation of the frozen assigned scope. Immutable Next amendment 1 is a22773e89f6a04bfcb3006342c10da84fd1217cb. Core S3 and Next hosted-gate green implementation pins remain owner handoffs. Coordinator owns Git, PR, hosted validation and final closure."
+}
