@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "branch": "main",
+  "android": {
+    "workflow": "app-installers.yml",
+    "artifact": "app-android-*",
+    "files": [
+      "qfli-forge-android-*-test-signed.apk"
+    ],
+    "applicationId": "com.azurekiln.qfli.forge"
+  },
+  "ohos": {
+    "workflow": "app-installers.yml",
+    "artifact": "app-ohos-arm64-unsigned",
+    "bundleName": "com.azurekiln.qfli.cpp",
+    "hap": [
+      "qfli-forge-ohos-arm64-unsigned.hap"
+    ],
+    "app": [
+      "qfli-forge-ohos-arm64-unsigned.app"
+    ]
+  }
+}
