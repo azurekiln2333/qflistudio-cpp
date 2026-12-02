@@ -1,4 +1,4 @@
-# Implementation review checkpoint
+# Implementation review and PR acceptance
 
 The coordinator integrated each completed change separately on
 `feat/product-rollout` and pushed each commit. PR #3 is the integration boundary.
@@ -27,12 +27,53 @@ The coordinator read the helper/tests and all bounded resource diffs before
 integration. Remaining independent helper/resource review and final package
 acceptance are tracked separately from these source findings.
 
+The later independent p3 helper/workflow review passed without findings. p8
+accepted the final OHOS resource changes. The final Simplified Chinese module
+description is recorded in `ac52ea04bb08e84e0886fe53f0db24844b6271a7`.
+No source-review finding remained when PR #3 merged.
+
 Project records run `46807501168` at `869a72a17a1ffd1951e66d41823fd995b77b4df8`
 concluded success with all three jobs: workflow checks, published adapters and
 release contract, and controlled Chinese. Application run `46807501366` at
 that revision had passed actionlint and Python helper tests while Flutter and
 platform acceptance were still running. These observations are a checkpoint,
 not the final PR or main acceptance result.
+
+## Accepted PR revision
+
+PR #3 head `ac52ea04bb08e84e0886fe53f0db24844b6271a7` passed Application
+installers run `46815303681` attempt 3 and Project records run `46815303750`.
+The application workflow had 20 successful jobs and one intentionally skipped
+direct-native PR lint job. Hosted Flutter validation reported no issues and
+268 passing tests. Hosted Python helper validation reported 129 passing tests.
+The records job also passed the 17 focused rollout tests.
+
+Two Android APK jobs initially failed to resolve Kotlin 2.0.21 dependencies
+from plugins.gradle.org. Retrying those jobs completed both ABIs successfully.
+No source patch was needed. Native inputs were produced during attempt 1;
+the final successful aggregate workflow attempt is 3.
+
+The accepted hosted OHOS job `143320434590` recorded both commands:
+
+```text
+2026-12-02T08:32:47.2458257Z Running Hvigor task assembleHap...98.1s
+2026-12-02T08:33:06.4313861Z Running Hvigor task assembleApp...18.6s
+```
+
+Both build commands use `--no-codesign`. Artifact `15585171755` contains the
+packaged HAP and APP. This proves the existing hosted build/package checks;
+it does not add cryptographic signature-state or device-execution verification.
+
+PR #3 merged as `9fd4b284450eaae86a0aa11e91294a842c7d2d54` after all PR
+workflows succeeded. Its parents are `b4954f7e914eebeb79bd5db9ecc6098df263f2f2`
+and the accepted PR head. The tested synthetic merge was
+`9d6e0ef0e796260ed43b514118505093c9abffb1`. The merged-main tree differs from
+that tested tree only by `CLAUDE.md`, added in the separately approved commit
+`b4954f7e914eebeb79bd5db9ecc6098df263f2f2`.
+
+Final main acceptance is a separate gate. See `release-acceptance.md` for the
+native reuse receipt and final dispatch requirements. This record does not
+claim success for a workflow that was still pending when it was written.
 
 ## Review execution deviation
 
