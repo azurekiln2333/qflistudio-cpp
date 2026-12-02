@@ -24,21 +24,22 @@ on:
           - ohos
           - ios
           - ohos-resources
-  push:
+  # Application installers covers these same paths and owns PR compilation
+  # through workflow_call. Keep this direct run lightweight to avoid duplicates.
+  pull_request:
     branches:
-      - ci/native-artifacts
+      - main
     paths:
       - .github/workflows/native-artifacts.yml
-      - native/toolchain/**
-      - native/compiler/**
-      - native/portable/**
-      - native/include/**
+      - native/**
+      - '!**/*.md'
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-artifacts-${{ github.ref }}-${{ inputs.target || 'all' }}
+  # Separate the direct PR check from the Application installers reusable call.
+  group: native-artifacts-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target || 'all' }}
   cancel-in-progress: false
 
 defaults:
@@ -46,6 +47,37 @@ defaults:
     shell: bash
 
 jobs:
+  actionlint:
+    name: Native PR workflow checks
+    # A reusable run retains the caller's github.workflow context.
+    if: github.event_name == 'pull_request' && github.workflow == 'Native artifacts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify actionlint 1.7.11
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz \
+            --output "$archive"
+          echo "900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+      - name: Check all GitHub Actions workflows
+        run: '"$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml'
+      - name: Explain PR compilation ownership
+        run: |
+          {
+            echo '### Native PR validation'
+            echo 'This direct run validates workflow definitions.'
+            echo 'Application installers covers the same native paths and calls this workflow at the PR revision with target=all.'
+            echo 'That run compiles Android, OHOS and all iOS slices once, then builds the application packages from those artifacts.'
+            echo 'Review Application installers as well as this run before merging.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   native_run_id:
     name: Record native artifact run ID
     runs-on: ubuntu-24.04
@@ -56,7 +88,7 @@ jobs:
         run: echo "run_id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
   android:
-    if: inputs.target == 'all' || inputs.target == 'android' || (github.event_name == 'push' && github.workflow == 'Native artifacts')
+    if: inputs.target == 'all' || inputs.target == 'android'
     name: Android ${{ matrix.abi }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -125,7 +157,7 @@ jobs:
           retention-days: 7
 
   ohos-resources:
-    if: inputs.target == 'all' || inputs.target == 'ohos-resources' || (github.event_name == 'push' && github.workflow == 'Native artifacts')
+    if: inputs.target == 'all' || inputs.target == 'ohos-resources'
     name: OHOS WASI resources (data only)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -171,7 +203,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   ohos:
-    if: inputs.target == 'all' || inputs.target == 'ohos' || (github.event_name == 'push' && github.workflow == 'Native artifacts')
+    if: inputs.target == 'all' || inputs.target == 'ohos'
     name: OHOS ARM64 native and resources
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -244,7 +276,7 @@ jobs:
           retention-days: 7
 
   ios-slice:
-    if: inputs.target == 'all' || inputs.target == 'ios' || (github.event_name == 'push' && github.workflow == 'Native artifacts')
+    if: inputs.target == 'all' || inputs.target == 'ios'
     name: iOS ${{ matrix.slice }}
     runs-on: macos-15-intel
     timeout-minutes: 330

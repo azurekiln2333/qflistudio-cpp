@@ -22,10 +22,33 @@ on:
   push:
     branches:
       - main
-      - ci/app-installers
-      - ci/ui-core-installers-20261121
     paths:
       - .github/workflows/app-installers.yml
+      - .github/workflows/native-artifacts.yml
+      - tool/ci/**
+      - test/**
+      - native/**
+      - lib/**
+      - packages/**
+      - assets/**
+      - tool/forge_content/staging/**
+      - pubspec.yaml
+      - pubspec.lock
+      - android/**
+      - ios/**
+      - ohos/**
+      - linux/**
+      - windows/**
+      - macos/**
+      - '!**/*.md'
+  # Own all PR compilation, including the same-revision reusable native build.
+  # Keep native inputs covered here; the direct native PR run only checks YAML.
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/app-installers.yml
+      - .github/workflows/native-artifacts.yml
       - tool/ci/**
       - test/**
       - native/**
