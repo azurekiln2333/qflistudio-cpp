@@ -35,7 +35,9 @@ class ParseJson5Test(unittest.TestCase):
         document = ohos_build.parse_json5(PROFILE.read_text(encoding="utf-8"))
         self.assertEqual(document["app"]["products"][0]["name"], "default")
         self.assertEqual(document["modules"][0]["srcPath"], "./entry")
-        self.assertIsInstance(document["app"]["signingConfigs"], list)
+        self.assertEqual(document["app"]["signingConfigs"], [])
+        for product in document["app"]["products"]:
+            self.assertNotIn("signingConfig", product)
 
     def test_line_comment_marker_inside_string_is_kept(self) -> None:
         document = ohos_build.parse_json5('{"url": "https://example.com/a" // note "x"\n}')
