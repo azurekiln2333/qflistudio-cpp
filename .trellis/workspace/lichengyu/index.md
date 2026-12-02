@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 11
+- **Total Sessions**: 12
 - **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~445 | Active |
+| `journal-1.md` | ~475 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 12 | 2026-12-02 | Publish rollout policy and central signing inputs | `ac52ea0`, `b4954f7`, `9fd4b28`, `26cfc90` | `main` |
 | 11 | 2026-12-02 | Separate desktop downloads and user documentation | `2dd49f2`, `8161634`, `bdf8e2d`, `a29f1a4` | `main` |
 | 10 | 2026-11-27 | GitHub workspace migration and cloud-only delivery | `a9a1088` | `main` |
 | 9 | 2026-11-25 | Trellis status and archive cleanup | pending scoped commit | `main` |

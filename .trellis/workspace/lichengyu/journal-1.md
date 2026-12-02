@@ -451,3 +451,40 @@ The broader task remains open for actual desktop setup and device/signing accept
 Cross-app integration waits for the next coordinator's frozen contract.
 All executable validation ran on GitHub. Local work used source edits, metadata reads,
 Git operations, and Herdr coordination only.
+
+## Session 12: Publish rollout policy and central signing inputs
+
+**Date**: 2026-12-02
+**Task**: `12-02-product-rollout`
+**Branch**: `main`
+
+PR #3 merged as `9fd4b284450eaae86a0aa11e91294a842c7d2d54` after exact-head
+Application installers `46815303681` attempt 3 and Project records `46815303750`
+concluded success. Hosted validation passed 268 Flutter tests and 129 Python
+helper tests. The OHOS log includes successful `assembleHap` and `assembleApp`.
+Android dependency-resolution failures cleared through job retries without a
+source patch. Production signing and device execution remain separate gates.
+
+Published the exact collaboration section, 54 Trellis adapter files, narrow
+ignore exceptions and hosted checks, bounded UI descriptions, unsigned OHOS
+profile, central release manifest, and signing handoff documentation. The
+English README license sentence changed; both Chinese READMEs stayed intact.
+The separate user-requested `CLAUDE.md` commit is `b4954f7`.
+
+Preserved the original catalog and adapter trees under the approved Temp path
+before fast-forwarding the original main checkout. User-owned `icon/` remains
+untouched. The clean rollout worktree was detached and moved into ARecyclerBin;
+both feature branch refs were removed. Only main refs remain and no PR is open.
+The accepted implementation task is archived under `tasks/archive/2026-12/`.
+
+Receipt commit `26cfc90` records immutable native-owner artifacts, wrapper
+digests, expiry and unchanged native inputs. Final main acceptance runs after
+this journal commit, using native owner `46815303681`; the final user/Herdr
+report supplies its exact head and successful run IDs. No pending run is
+represented here as successful. The recorded reviewer temporary-file policy
+deviation remains in the archived implementation review.
+
+Next work uses frozen contract `8be1e97651bd7a3ebd64e1ef2018bd5328b8ee5c`.
+Candidate/gate receipt wiring awaits the immutable amendment, and shared Core
+wiring awaits its green implementation SHA. The current app executor behavior
+is preserved; a new Android driver will inherit Next's supervisor process group.
