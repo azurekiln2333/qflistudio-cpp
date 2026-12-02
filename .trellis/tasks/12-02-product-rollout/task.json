@@ -1,0 +1,22 @@
+{
+  "id": "product-rollout",
+  "name": "product-rollout",
+  "title": "Publish project tooling and central signing inputs",
+  "description": "Apply approved workspace rules, publish Trellis adapters, clarify product wording, and expose unsigned release inputs.",
+  "status": "in_progress",
+  "dev_type": "fullstack",
+  "priority": "P2",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-02",
+  "completedAt": null,
+  "branch": "feat/product-rollout",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/qflistudio-cpp-product-rollout-20261202",
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "relatedFiles": [],
+  "notes": "User approved creation and the bounded scope on 2026-12-02. Coordinator owns commits, pushes, PR and hosted validation. Cross-app implementation awaits an explicit contract freeze from w6D:p1."
+}
