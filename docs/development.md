@@ -109,6 +109,11 @@ Build, package, and link checks are distinct from installed-app runtime acceptan
 Every device result must identify the source revision and installed package.
 Keep signing keys outside this repository.
 The installer contract records unsigned, debug-signed, and ad hoc package states.
+
+The [release manifest](../.github/release-artifacts.json) identifies the unsigned OHOS HAP/APP and debug-signed Android APKs for handoff.
+The private [qflistudio-release](https://github.com/azurekiln2333/qflistudio-release) repository owns production signing and verification.
+The OHOS bundle name remains `com.azurekiln.qfli.cpp`, and this repository keeps no production signing keys.
+
 The capability audit separates current cloud results from historical Android and OHOS device tests.
 It also records the open iOS simulator/device and macOS sandbox checks.
 
