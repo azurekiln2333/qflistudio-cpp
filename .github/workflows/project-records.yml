@@ -73,6 +73,19 @@ jobs:
       - name: Check all GitHub Actions workflows
         run: '"$RUNNER_TEMP/actionlint" -color .github/workflows/*.yml'
 
+  product-rollout:
+    name: Published adapters and release contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check published templates and release artifact inputs
+        run: python3 -I -B tool/ci/check_product_rollout.py
+      - name: Test the bounded rollout checks
+        run: python3 -I -B -m unittest discover -s tool/ci -p 'test_product_rollout.py'
+
   chinese-text:
     name: Controlled Chinese text
     runs-on: ubuntu-24.04
