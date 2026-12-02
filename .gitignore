@@ -116,6 +116,8 @@ app.*.map.json
 !/.codex/hooks/
 !/.codex/workflow/
 !/.codex/workflow.md
+!/.codex/config.toml
+!/.codex/hooks.json
 **/settings.local.json
 **/.runtime/
 **/sessions/
@@ -126,6 +128,8 @@ app.*.map.json
 /.codebuddy/
 /.cursor/
 /.gemini/
+# The template hash catalog tracks generated adapters, including ignored local integrations.
+# Catalog entries do not imply publication; Pi integration remains ignored here.
 /.pi/
 /.qoder/
 /.trae/
