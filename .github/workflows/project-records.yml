@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
     paths:
+      - .agents/**
+      - .codex/**
+      - .trellis/.template-hashes.json
+      - .github/release-artifacts.json
+      - .gitignore
       - docs/README.zh-CN.md
       - docs/README.zh-TW.md
       - AGENTS.md
@@ -23,6 +28,11 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - .agents/**
+      - .codex/**
+      - .trellis/.template-hashes.json
+      - .github/release-artifacts.json
+      - .gitignore
       - docs/README.zh-CN.md
       - docs/README.zh-TW.md
       - AGENTS.md
@@ -71,9 +81,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check agent rules with the inherited text baseline
-        # The managed TRELLIS block and parent cloud rules each contain one inherited semicolon.
-        run: python3 scripts/ste-lint-zh.py --baseline 2 AGENTS.md
+      - name: Check agent rules with the documented text baseline
+        # Two inherited semicolons plus the mandated rule's 检查/校验 synonym pair.
+        run: python3 scripts/ste-lint-zh.py --baseline 3 AGENTS.md
       - name: Check Chinese READMEs with no baseline
         run: >-
           python3 scripts/ste-lint-zh.py
