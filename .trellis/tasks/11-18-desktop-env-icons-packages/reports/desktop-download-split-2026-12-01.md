@@ -52,11 +52,11 @@ Baseline run `46179847862`, attempt 1, succeeded at the exact base revision.
 All twenty jobs passed. The helper suite reported 112 tests.
 Windows Flutter analysis reported no issues and its suite passed 268 tests.
 GitHub listed the old seven application, seven Flutter, and fourteen native/intermediate artifacts.
-This baseline does not verify the pending raw-upload change.
+This baseline does not verify the later raw-upload change.
 
 No local build, test, lint, analyzer, package installation, or product execution ran.
 No artifact was downloaded.
-An exact-revision hosted run must still verify the new artifact names, links, digests, and evidence archives.
+The later hosted results below verify the new artifact names, links, digests, and evidence archives.
 
 ## Publication and policy update (2026-12-02)
 
@@ -111,3 +111,60 @@ Signing and installed-app runtime gates remain open.
 The LLVM platform audit is recorded separately in
 `../../10-01-cross-platform-native-runtime/research/llvm-platform-parity-2026-12-01.md`.
 It documents missing product dispatch and separates current builds from historical device evidence.
+
+## Completed all-target and PR results (2026-12-02)
+
+Run `46720451625` subsequently completed with all twenty jobs successful.
+Its exact source is `2dd49f221f7b553b590c36235e257c76d80cc8fa`.
+The API lists 35 unexpired artifacts: fourteen application artifacts, seven Flutter
+archives, and fourteen native, intermediate, or diagnostic artifacts.
+This completes the all-target check that was pending at the earlier desktop checkpoint.
+
+PR #2 added PR triggers and mandatory checks for both Chinese READMEs.
+Its head `fa4dc5957fc00a83f03f6db22f5a7cda7adc2cc8` passed these workflows:
+
+| Workflow | Run ID | Conclusion |
+| --- | --- | --- |
+| Application installers | `46736886715` | `success` |
+| Native artifacts | `46736886591` | `success` |
+| Project records | `46736886688` | `success` |
+
+The direct native PR workflow checks workflow syntax.
+The application workflow owns the actual native compilation and all application packages.
+Its 35 artifacts have the same fourteen-plus-seven-plus-fourteen grouping above.
+P9 passed the final workflow review and the bounded four-document README review.
+PR #2 merged as `8161634ad344303e7cbd13cef55a4a80645486db` after these results.
+
+## Native reuse receipt
+
+The application PR run checked out synthetic merge
+`b8b2b93d84f656b8b1cf4d405dd7b4e950cd86a8`.
+The Android native packaging log records that value as `sourceCommit` and records
+`sourceDirty: false`. The API separately identifies PR head `fa4dc5957fc00a83f03f6db22f5a7cda7adc2cc8`.
+These revisions are distinct provenance fields.
+
+The tested synthetic merge and merged main `8161634ad344303e7cbd13cef55a4a80645486db`
+have the identical complete tree `234891c1003fc0a0444d35d5c4b90c611488e2a6`.
+The native tree is `6ad4a8e96dd25141b2e2d72f8dce7711bf66138a`.
+The native workflow blob is `c9e991ad42d7527e8770d1359166810c5da46d4e`.
+Thus native sources, dependency pins, build configuration, and workflow inputs match.
+Subsequent closeout commits change only documentation and Trellis records.
+
+The accepted native owner is application run `46736886715`, not direct native lint run `46736886591`.
+The API reported all four required packages unexpired on 2026-12-02:
+
+| Native artifact | Artifact ID | API SHA-256 | Expiry (UTC) |
+| --- | --- | --- | --- |
+| `qfli-native-android-arm64-v8a` | `15542169088` | `5b7b025db671d97e43ac09d79d12e478a63586ceb650a9e7c2844d3b7c80e9e0` | `2026-12-31T21:29:28Z` |
+| `qfli-native-android-x86_64` | `15541275566` | `4f2866364b4f33f46ad2568e3801dec56411995137a97bec3c322250234842f6` | `2026-12-31T21:13:48Z` |
+| `qfli-native-ohos-arm64-v8a` | `15542938783` | `1d66dc21ed60ec970ea2a817c4b370e9c9d15bc4d7b6f32bdf8550dfe030d502` | `2026-12-31T21:46:50Z` |
+| `qfli-native-ios` | `15553475885` | `f3a01245ac822a5da15d388f72daffc2106c6bfa5edddf8f070622d2e46d0b1d` | `2026-12-31T23:40:09Z` |
+
+The final main application check uses manual `target=all` and
+`native_run_id=46736886715` after confirming the documentation-only delta.
+That run must produce fourteen application artifacts and seven Flutter archives.
+It creates no new native artifacts and retains the older native source provenance.
+The merge-triggered application run `46788647222` was cancelled in favor of this
+final-head check. The final run result belongs to its GitHub record and coordinator receipt.
+This document records accepted snapshots without claiming its own future commit SHA.
+Signing, device execution, real desktop setup flows, and macOS GCC acceptance remain open.
