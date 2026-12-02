@@ -426,7 +426,7 @@ class _ForgeEnvironmentPageState extends State<ForgeEnvironmentPage> {
               child: CircularProgressIndicator(strokeWidth: 2.5),
             ),
             title: const Text('正在检测编译器…'),
-            subtitle: const Text('检测可能需要几十秒，可以继续使用页面上的其他入口。'),
+            subtitle: const Text('正在检测编译器。检测期间可以使用其他入口。'),
           ),
         const Divider(height: 1),
         Padding(
