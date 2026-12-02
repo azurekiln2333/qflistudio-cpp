@@ -2,7 +2,7 @@
 {
   "name": "entry",
   "version": "1.0.0",
-  "description": "Please describe the basic information.",
+  "description": "Offline C/C++ editor and compiler.",
   "main": "",
   "author": "",
   "license": "",
