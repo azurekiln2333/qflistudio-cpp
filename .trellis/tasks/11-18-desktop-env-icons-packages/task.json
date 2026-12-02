@@ -15,12 +15,12 @@
   "branch": "main",
   "base_branch": "main",
   "worktree_path": null,
-  "commit": "b5896d9",
-  "pr_url": null,
+  "commit": "8161634ad344303e7cbd13cef55a4a80645486db",
+  "pr_url": "https://github.com/azurekiln2333/qflistudio-cpp/pull/2",
   "subtasks": [],
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "2026-11-25 housekeeping: keep in_progress. Coordinator merged 5f8f962, 7eb0dd5, 2924b76, b894ec1 and d673a23 through b5896d9; 9e34dcc repairs a core-patch test. Environment UI, compiler lookup/setup, unified icons, AppImage and Windows portable code are in local main. Historical reports retain 17 toolchain tests; pi-branches reports 89 CI helper tests and 50 matching icon files on its audited worktree. No new local test/build is claimed here. Current integrated Flutter gates, GitHub Node24/package verification and real Windows Clang/GCC C/C++ setup flows remain open. macOS GCC setup needs a requirement decision. All builds run on GitHub. Existing old default signing fields remain a separate coordinator/pi-ci publication risk.",
+  "notes": "2026-12-02 scoped delivery closure: separate desktop downloads passed all twenty jobs in run 46720451625 at 2dd49f2, with 14 application artifacts, 7 Flutter archives and 14 native/intermediate artifacts. PR #2 merged as 8161634 after application 46736886715, direct native checks 46736886591 and records 46736886688 succeeded. Three user READMEs and docs/development.md are published and independently reviewed. Chinese README checks passed without a baseline. All temporary worktrees were detached and retained in ARecyclerBin; only main branch refs remain and no PR is open. See reports/desktop-download-split-2026-12-01.md and reports/branch-closure-2026-12-02.md for native provenance and exact commits. Final bookkeeping receives exact-head hosted checks. Keep this broader task in_progress for real Windows Clang/GCC setup, Linux/macOS installed-app behavior, macOS GCC decision and device/signing acceptance. No local build, test, lint, analysis, install or artifact download was performed.",
   "meta": {}
 }

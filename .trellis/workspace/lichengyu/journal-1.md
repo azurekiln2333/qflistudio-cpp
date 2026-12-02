@@ -415,3 +415,39 @@ Reconciled branches, preserved generated and private paths outside Git, curated 
 **Snapshot tree**: `e59b07f88bbd65e8ec8a858b9a45c418a717edb9`
 
 At that snapshot, source and target matched GitHub main and were clean. The target Codex accepted ownership through Herdr. Application run `45957995690` succeeded with native reuse from `45892017304` attempt 2. Records run `45959065568` succeeded. Later records-only commits require another gate, target pull, and final comparison. Final delivery identifies current main and its GitHub Actions results. Signing and device gates remain open. Cleanup remains inventory only.
+
+## Session 11: Separate desktop downloads and user documentation
+
+**Date**: 2026-12-02
+**Task**: `11-18-desktop-env-icons-packages`
+**Branch**: `main`
+
+Published seven independent raw desktop packages with three separate evidence ZIPs.
+Run `46720451625` passed all twenty jobs at `2dd49f2`.
+Its 35 artifacts comprise fourteen application artifacts, seven Flutter archives,
+and fourteen native, intermediate, or diagnostic artifacts.
+
+PR #2 added PR workflow coverage and mandatory Chinese README checks.
+Application `46736886715`, native checks `46736886591`, and records `46736886688`
+all succeeded before merge `8161634`.
+The tested PR merge tree exactly matches that merged-main tree.
+Native reuse from application owner `46736886715` is recorded in the delivery report.
+
+English, Simplified Chinese, and Traditional Chinese READMEs have separate commits
+`0063b0e`, `0c732be`, and `b4663ce`. Developer notes moved in `00ff161`.
+The English license link followed in `70a4056`.
+P9 independently passed the final workflow and README reviews.
+The eight Pi audits establish that desktop and mobile LLVM capabilities are not aligned.
+The detailed audit keeps source capability, hosted packaging, and historical device proof distinct.
+
+All four retired remote branches were already merged.
+Only main remains. No PR is open.
+Three clean detached worktrees were moved with `git worktree move` into `ARecyclerBin`.
+No file was deleted. Unrelated main-checkout work remains preserved.
+Closeout evidence commits are `bdf8e2d` and `a29f1a4`.
+The final bookkeeping head receives its own application and records checks on GitHub.
+
+The broader task remains open for actual desktop setup and device/signing acceptance.
+Cross-app integration waits for the next coordinator's frozen contract.
+All executable validation ran on GitHub. Local work used source edits, metadata reads,
+Git operations, and Herdr coordination only.
