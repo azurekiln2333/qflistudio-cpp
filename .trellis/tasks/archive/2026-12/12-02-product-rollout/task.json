@@ -1,0 +1,22 @@
+{
+  "id": "product-rollout",
+  "name": "product-rollout",
+  "title": "Publish project tooling and central signing inputs",
+  "description": "Apply approved workspace rules, publish Trellis adapters, clarify product wording, and expose unsigned release inputs.",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "priority": "P2",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-02",
+  "completedAt": "2026-12-02",
+  "branch": "feat/product-rollout",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/ARecyclerBin/qflistudio-cpp-product-rollout-20261202",
+  "commit": "9fd4b284450eaae86a0aa11e91294a842c7d2d54",
+  "pr_url": "https://github.com/azurekiln2333/qflistudio-cpp/pull/3",
+  "subtasks": [],
+  "children": [],
+  "relatedFiles": [],
+  "notes": "Implementation accepted by all-green PR runs 46815303681 attempt 3 and 46815303750, then merged as 9fd4b284450eaae86a0aa11e91294a842c7d2d54. The detached rollout worktree is recycled and both feature branch refs are removed. Final main validation is dispatched after archive/journal publication and reported with its exact SHA and run IDs. Cross-app work is separate under frozen Next contract 8be1e97651bd7a3ebd64e1ef2018bd5328b8ee5c; receipt amendment and green Core pin remain external handoffs."
+}

@@ -69,9 +69,11 @@ catalog was restored only after its original was preserved. Main then
 fast-forwarded from `b4954f7` to `9fd4b28`. User-owned `icon/` remains untouched
 in the original checkout. No incidental original was staged for rollout.
 
-After final validation, move the preservation directory and detached rollout
-worktree into `E:/MyNewProjects/Temp/ARecyclerBin/`. Use `git worktree move` for
-the worktree. Remove only merged local/remote branch refs; do not delete files.
+The validated rollout worktree was detached and moved with `git worktree move`
+to `E:/MyNewProjects/Temp/ARecyclerBin/qflistudio-cpp-product-rollout-20261202`.
+Both merged feature branch refs were removed. A Git branch listing shows only
+`main`, `origin/main` and `origin/HEAD`; the open PR list is empty. Move the
+preservation directory into the same recycling root after final main validation.
 
 ## Final main gate and next task
 
