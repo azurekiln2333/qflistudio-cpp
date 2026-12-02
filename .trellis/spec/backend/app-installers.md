@@ -377,3 +377,32 @@ hosted mobile jobs before extraction.
 The independent `project-records.yml` workflow checks controlled Chinese in
 `AGENTS.md` and `.trellis/PROJECT_STATUS.md`. These text checks also run only on
 GitHub-hosted runners. A records-only change does not require a native rebuild.
+
+## Central signing inputs (2026-12-02)
+
+`.github/release-artifacts.json` declares schema 1 and branch `main` for the
+private central signing consumer. Both platforms use `app-installers.yml`.
+Android selects `app-android-*` and
+`qfli-forge-android-*-test-signed.apk`, covering `arm64-v8a` and `x86_64` without
+selecting `flutter-build-*`. Its applicationId is `com.azurekiln.qfli.forge`.
+OHOS selects `app-ohos-arm64-unsigned`, with exact files
+`qfli-forge-ohos-arm64-unsigned.hap` and
+`qfli-forge-ohos-arm64-unsigned.app`. Its bundleName is `com.azurekiln.qfli.cpp`.
+These two platform identifiers intentionally differ.
+
+The tracked OHOS profile has an empty `app.signingConfigs` and no product
+`signingConfig`. Keep the SDK and runtime settings independent of signing.
+Hosted CI still sanitizes its checkout and runs HAP and `assembleApp` builds
+with `--no-codesign`. Android inputs use ephemeral debug signing. Production
+signing and verification belong to `qflistudio-release`; no production keys
+belong in this repository. Package suffixes and provenance record build intent,
+not a separate cryptographic signature-state verification.
+
+The hosted Project records job runs `tool/ci/check_product_rollout.py` and its
+fixture tests. It compares the manifest with producer names, ABI selection and
+platform IDs. It also checks the published Trellis 0.6.17 adapters' syntax,
+catalog registration, provenance and hook references. The generation catalog
+includes unused adapters and is not a required-file list or a blanket equality
+gate for customized templates. Cloud-only policy overrides generated local
+validation examples. README content remains user-facing; developer and signing
+instructions live in `docs/development.md`.

@@ -2,11 +2,11 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "module description"
+      "value": "Offline C/C++ development environment"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "description"
+      "value": "Offline C/C++ editor and compiler"
     },
     {
       "name": "EntryAbility_label",

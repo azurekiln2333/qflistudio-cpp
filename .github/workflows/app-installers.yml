@@ -23,6 +23,7 @@ on:
     branches:
       - main
     paths:
+      - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
       - tool/ci/**
@@ -47,6 +48,7 @@ on:
     branches:
       - main
     paths:
+      - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
       - tool/ci/**

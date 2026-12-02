@@ -2,11 +2,11 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "模块描述"
+      "value": "离线 C/C++ 开发环境"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "description"
+      "value": "离线 C/C++ 编辑器和编译器"
     },
     {
       "name": "EntryAbility_label",
