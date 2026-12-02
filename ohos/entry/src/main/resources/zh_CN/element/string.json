@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "模块描述"
+      "value": "离线 C/C++ 开发环境"
     },
     {
       "name": "EntryAbility_desc",
