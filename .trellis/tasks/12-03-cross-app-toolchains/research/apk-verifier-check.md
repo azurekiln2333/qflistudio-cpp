@@ -1,12 +1,13 @@
 # Hosted APK verifier handoff
 
-Status: **review corrections complete; source-only; hosted tests pending.**
-Owner: p10 (this worker). Files owned and written:
+Status: **source corrections complete; hosted tests pending.**
+Completion owner: bound_staging_archives. Updated this receipt.
 
 - `tool/ci/check_android_extension_apk.py`
 - `tool/ci/test_android_extension_apk.py`
+- `.trellis/tasks/12-03-cross-app-toolchains/research/apk-verifier-check.md`
 
-No other file was edited. The five committed Gradle files
+No files outside this assignment were edited. The five committed Gradle files
 (`30d873f9fbd35335baa3c316c172094c72927855`) are unchanged. No local build,
 test, parser run, hash scan, install or download was executed for either file;
 everything below is source inspection only.
@@ -116,11 +117,38 @@ Coverage added for the contract-key correction:
   `assets_version` fails with `not a contract key`, even though the staged
   resource and JSON keep that spelling.
 
+## Completed fixture corrections
+
+- The binary-manifest fixture encodes the literal unqualified package
+  attribute and gives Android attributes the Android namespace. Tests assert
+  those namespaces and prove an unqualified Android name cannot satisfy the
+  checker.
+- The signing-block fixture uses uint64 size | pairs | uint64 size | 16-byte
+  magic. Tests cover v2/v3/v3.1 pair IDs, payload magic decoys, malformed
+  sizes, bounded reads and a maximum ZIP comment with an embedded EOCD marker.
+- The Gradle fixture matches the committed decimal-text property,
+  toIntOrNull, positive-decimal/range check and defaultConfig assignment.
+  Mutation cases reject broken conversion chains and derived assignments.
+- The Unicode actions fixture uses JSON serialization so its embedded quote
+  and newline form valid JSON while retaining non-ASCII text.
+- The truncated-manifest assertion matches the parser's bounded chunk error.
+  The encrypted-entry fixture sets the encryption bit in both ZIP headers after
+  writing because Python's ZIP writer clears that flag.
+
+Hosted failure record: run 47058484171 on commit b7520ed ran 265 tests and
+reported 46 failures plus 8 errors. The verifier suite's repeated manifest
+failures shared the malformed synthetic package attribute; the log also
+showed the direct-only Gradle matcher rejecting the committed conversion chain
+and invalid JSON in the Unicode fixture. These source corrections address the
+recorded causes. They have not been executed locally; the coordinator owns the
+next hosted run and result.
+
 ## Explicit limits
 
-- Production claim: none yet. The module has never been executed; the hosted
-  `ci-tests` runner (`python3 -I -m unittest discover -s tool/ci`) is the first
-  execution and p9 still has to invoke the CLI from the Gradle toolchain job.
+- Production claim: none yet. Hosted run 47058484171 executed the verifier
+  tests and failed; this correction has no green hosted validation yet.
+  The coordinator owns the next hosted run; p9 still has to invoke the CLI
+  from the Gradle toolchain job.
 - All staged payload data is hashed; the JSON capability/manifest schema stays
   owned by Core and staging. This validator compares documents, not semantics.
 - `decode_apk_resources` shells out to the caller-supplied `aapt`; no APK is

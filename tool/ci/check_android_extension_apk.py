@@ -192,42 +192,53 @@ def discover_release_apk(release_root: Path) -> Path:
 
 
 def _has_apk_signing_block(apk: Path) -> bool:
-    """Detect an APK Signing Block (v2/v3/v4) from the ZIP central directory.
+    """Detect an in-APK Signing Block (v2/v3) before the central directory.
 
-    Layout immediately before the central directory::
+    The on-disk layout is::
 
-        size(8) | "APK Sig Block 42"(16) | id-value pairs | size(8)
+        size(8) | id-value pairs | size(8) | "APK Sig Block 42"(16)
 
-    ``size`` counts everything after the leading size field.  Only those two
-    bounded regions are read, so payload bytes cannot fake a signature block.
+    ``size`` excludes only the leading size field. After the bounded EOCD
+    search, read the 24-byte footer at ``central_offset - 24`` and the leading
+    8-byte size; never allocate or read using a pair's declared length. A
+    recognized footer with invalid sizes is malformed, not proof of unsigned
+    output. Detached v4 ``.idsig`` files are outside this APK-only check.
     """
     size = apk.stat().st_size
     require(size >= 32, "APK is too small to contain a ZIP archive")
     with apk.open("rb") as stream:
-        window = min(size, 64 * 1024)
+        # The EOCD itself is 22 bytes; its ZIP comment can be 65535 bytes.
+        window = min(size, 22 + 0xFFFF)
         stream.seek(size - window)
         tail = stream.read(window)
-    eocd = tail.rfind(ZIP_END_OF_CENTRAL_DIRECTORY)
-    require(eocd >= 0, "APK has no ZIP end-of-central-directory record")
-    require(eocd + 22 <= len(tail), "APK end-of-central-directory record is truncated")
-    (central_offset,) = struct.unpack_from("<I", tail, eocd + 16)
-    require(central_offset <= size, "APK central directory offset is outside the file")
-    if central_offset < 32:
-        # No room for an 8-byte trailer, the 16-byte magic and an 8-byte size.
-        return False
-    with apk.open("rb") as stream:
-        stream.seek(central_offset - 8)
-        trailer = stream.read(8)
-        require(len(trailer) == 8, "APK central directory trailer is truncated")
-        (block_size,) = struct.unpack("<Q", trailer)
-        if block_size < 24 or block_size > central_offset - 8:
+        eocd = tail.rfind(ZIP_END_OF_CENTRAL_DIRECTORY)
+        while eocd >= 0:
+            if eocd + 22 <= len(tail):
+                (comment_size,) = struct.unpack_from("<H", tail, eocd + 20)
+                if eocd + 22 + comment_size == len(tail):
+                    break
+            eocd = tail.rfind(ZIP_END_OF_CENTRAL_DIRECTORY, 0, eocd)
+        require(eocd >= 0, "APK has no complete ZIP end-of-central-directory record")
+        (central_offset,) = struct.unpack_from("<I", tail, eocd + 16)
+        require(central_offset <= size - window + eocd,
+                "APK central directory offset is outside the file")
+        if central_offset < 32:
+            # No room for the leading size and the 24-byte footer.
             return False
-        header_offset = central_offset - 8 - block_size
-        stream.seek(header_offset)
-        header = stream.read(24)
-    require(len(header) == 24, "APK signing block header is truncated")
-    (leading_size,) = struct.unpack_from("<Q", header, 0)
-    return header[8:24] == APK_SIGNING_MAGIC and leading_size == block_size
+        stream.seek(central_offset - 24)
+        footer = stream.read(24)
+        require(len(footer) == 24, "APK central directory footer is truncated")
+        if footer[8:] != APK_SIGNING_MAGIC:
+            return False
+        (block_size,) = struct.unpack_from("<Q", footer)
+        require(24 <= block_size <= central_offset - 8,
+                "APK Signing Block size is outside its bounded pre-directory region")
+        stream.seek(central_offset - block_size - 8)
+        header = stream.read(8)
+    require(len(header) == 8, "APK Signing Block leading size is truncated")
+    (leading_size,) = struct.unpack("<Q", header)
+    require(leading_size == block_size, "APK Signing Block size fields differ")
+    return True
 
 
 def _zip_entry_names(apk: Path) -> list[str]:
@@ -256,7 +267,7 @@ def _zip_entry_names(apk: Path) -> list[str]:
 
 
 def verify_unsigned(apk: Path, names: list[str]) -> dict:
-    """Prove the produced APK carries no v1, v2, v3 or v4 signature."""
+    """Prove the APK carries no v1 entries or in-APK Signing Block."""
     v1 = sorted(name for name in names if FORMAT_SIGNATURE.fullmatch(name))
     require(not v1, f"APK carries v1 signature entries: {v1}")
     require(not _has_apk_signing_block(apk),
@@ -1003,11 +1014,24 @@ def verify_payload(apk: Path, names: list[str], inventory: dict,
 # --- Gradle version binding and AAPT decoding ----------------------------
 
 GRADLE_VERSION_NAME = re.compile(
-    r"\bval\s+toolchainVersionName\s*=\s*requiredProperty\(\s*\"qfliToolchainVersionName\"\s*\)",
+    r"^[ \t]*val\s+toolchainVersionName\s*=\s*requiredProperty\(\s*\"qfliToolchainVersionName\"\s*\)",
     re.M,
 )
 GRADLE_VERSION_CODE = re.compile(
-    r"\bval\s+toolchainVersionCode\s*=\s*requiredProperty\(\s*\"qfliToolchainVersionCode\"\s*\)",
+    r"^[ \t]*val\s+toolchainVersionCode\s*=\s*requiredProperty\(\s*\"qfliToolchainVersionCode\"\s*\)[ \t]*$",
+    re.M,
+)
+# The committed Gradle root validates decimal text before passing its Int to
+# defaultConfig. Recognize that exact chain, not merely a property mentioned
+# somewhere beside an unrelated or hard-coded versionCode declaration.
+GRADLE_PARSED_VERSION_CODE = re.compile(
+    r'^[ \t]*val\s+toolchainVersionCodeText\s*=\s*'
+    r'requiredProperty\(\s*"qfliToolchainVersionCode"\s*\)[ \t]*\r?\n'
+    r'[ \t]*val\s+toolchainVersionCode\s*=\s*toolchainVersionCodeText'
+    r'\.toIntOrNull\(\)\?\.takeIf\s*\{\s*'
+    r'Regex\("\[1-9\]\[0-9\]\*"\)\.matches\(toolchainVersionCodeText\)'
+    r'\s*&&\s*it\s+in\s+1\.\.2100000000\s*\}'
+    r'\s*\?:\s*throw\s+GradleException\("[^"\r\n]*"\)[ \t]*$',
     re.M,
 )
 
@@ -1015,18 +1039,21 @@ GRADLE_VERSION_CODE = re.compile(
 def read_gradle_version_contract(gradle_file: Path) -> dict:
     """Read the version properties the Gradle root is required to consume.
 
-    The check does not evaluate Gradle.  It proves the committed root still
-    binds ``versionName`` and ``versionCode`` to explicit properties instead of
-    a derived value, so the CLI cannot be given a silently different version.
+    The check does not evaluate Gradle. It recognizes direct property binding
+    or the committed decimal-text/toIntOrNull/range-check chain, followed by
+    assignment to defaultConfig. Other Kotlin expressions are not evaluated.
     """
     text = _read_text(gradle_file, "toolchain Gradle script", MAX_GRADLE_BYTES)
     require(GRADLE_VERSION_NAME.search(text) is not None,
             "Gradle root does not bind versionName to qfliToolchainVersionName")
-    require(GRADLE_VERSION_CODE.search(text) is not None,
+    require(GRADLE_VERSION_CODE.search(text) is not None
+            or GRADLE_PARSED_VERSION_CODE.search(text) is not None,
             "Gradle root does not bind versionCode to qfliToolchainVersionCode")
-    require(re.search(r"\bversionCode\s*=\s*toolchainVersionCode\b", text) is not None,
+    require(re.search(r"^[ \t]*versionCode\s*=\s*toolchainVersionCode[ \t]*$",
+                      text, re.M) is not None,
             "Gradle root does not assign the property versionCode")
-    require(re.search(r"\bversionName\s*=\s*toolchainVersionName\b", text) is not None,
+    require(re.search(r"^[ \t]*versionName\s*=\s*toolchainVersionName[ \t]*$",
+                      text, re.M) is not None,
             "Gradle root does not assign the property versionName")
     return {"properties": ["qfliToolchainVersionName", "qfliToolchainVersionCode"]}
 

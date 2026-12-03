@@ -8,6 +8,7 @@ A real Gradle/APK run is a hosted GitHub Actions claim, not a local one.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 from pathlib import Path
 import struct
@@ -172,7 +173,7 @@ def build_manifest(
     prefix = intern("android")
     children = (*application_children, *manifest_children)
     for literal in (
-        "manifest", "application", "uses-sdk", "meta-data", "name", "value",
+        "manifest", "application", "uses-sdk", "meta-data", "name", "value", "package",
         "versionName", "versionCode", "minSdkVersion", "targetSdkVersion",
         "hasCode", "extractNativeLibs", "debuggable", "label", "literal",
         *apk_check.RESOURCE_NAMES,
@@ -195,7 +196,7 @@ def build_manifest(
         return (namespace, index[name], value_index, apk_check.TYPE_STRING, value_index)
 
     def encode(name: str, attributes: tuple[tuple[str, str], ...]) -> bytes:
-        encoded = [attribute(attribute_name, value, 0xFFFFFFFF)
+        encoded = [attribute(attribute_name, value)
                    for attribute_name, value in attributes]
         return (_element_start(index[name], encoded) + _element_end(index[name]))
 
@@ -205,13 +206,13 @@ def build_manifest(
             continue
         entry_name = f"{META_PREFIX}{key}"
         if metadata_value_as_string:
-            value_attribute = attribute("value", "literal", 0xFFFFFFFF)
+            value_attribute = attribute("value", "literal")
         else:
             resource_id = (metadata_ids or {}).get(key, 0x7F010000 + metadata_index)
-            value_attribute = (0xFFFFFFFF, index["value"], 0xFFFFFFFF,
+            value_attribute = (namespace_uri, index["value"], 0xFFFFFFFF,
                                apk_check.TYPE_REFERENCE, resource_id)
         meta_chunks += _element_start(index["meta-data"], [
-            attribute("name", entry_name, 0xFFFFFFFF),
+            attribute("name", entry_name),
             value_attribute,
         ])
         meta_chunks += _element_end(index["meta-data"])
@@ -229,17 +230,19 @@ def build_manifest(
         attributes.append((namespace_uri, index["debuggable"], 0xFFFFFFFF,
                            apk_check.TYPE_INT_BOOLEAN,
                            apk_check.BOOLEAN_TRUE if debuggable else 0))
-    attributes.extend(attribute(name, value, 0xFFFFFFFF)
+    attributes.extend(attribute(name, value)
                       for name, value in application_attributes)
 
     manifest_typed: list[tuple[int, int, int, int, int]] = [
-        (0xFFFFFFFF, package_index, package_index, apk_check.TYPE_STRING, package_index),
+        (0xFFFFFFFF, index["package"], package_index, apk_check.TYPE_STRING, package_index),
         (namespace_uri, index["versionName"], version_name_index,
          apk_check.TYPE_STRING, version_name_index),
         (namespace_uri, index["versionCode"], 0xFFFFFFFF,
          apk_check.TYPE_INT_DEC, version_code),
     ]
-    manifest_typed.extend(attribute(name, value, 0xFFFFFFFF)
+    manifest_typed.extend(attribute(name, value,
+                                    0xFFFFFFFF if name in ("package", "split")
+                                    else namespace_uri)
                           for name, value in manifest_attributes)
 
     sdk_attributes = [
@@ -271,7 +274,10 @@ GRADLE_SCRIPT = '''\
 val toolchainVersionName = requiredProperty("qfliToolchainVersionName").also {
     require(Regex("[0-9][A-Za-z0-9._-]{0,63}").matches(it))
 }
-val toolchainVersionCode = requiredProperty("qfliToolchainVersionCode")
+val toolchainVersionCodeText = requiredProperty("qfliToolchainVersionCode")
+val toolchainVersionCode = toolchainVersionCodeText.toIntOrNull()?.takeIf {
+    Regex("[1-9][0-9]*").matches(toolchainVersionCodeText) && it in 1..2100000000
+} ?: throw GradleException("qfliToolchainVersionCode must be a decimal integer in 1..2100000000.")
 android {
     defaultConfig {
         versionCode = toolchainVersionCode
@@ -364,7 +370,11 @@ def build_apk(path: Path, stage_root: Path, *,
         for name, data in entries:
             archive.writestr(name, data)
     if signature_block:
-        path.write_bytes(_insert_signing_block(path.read_bytes(), b""))
+        # One length-prefixed v2 id/value pair. This is structural evidence,
+        # not a cryptographically valid signature or a signed-package fixture.
+        pair = struct.pack("<QI", 4 + len(b"synthetic signer"), 0x7109871A)
+        pair += b"synthetic signer"
+        path.write_bytes(_insert_signing_block(path.read_bytes(), pair))
     return path
 
 
@@ -391,17 +401,18 @@ def patch_declared_sizes(path: Path, sizes: dict) -> Path:
     return path
 
 
-def _insert_signing_block(apk: bytes, block: bytes) -> bytes:
-    """Insert a structurally valid APK Signing Block before the central directory.
+def _insert_signing_block(apk: bytes, pairs: bytes) -> bytes:
+    """Insert the wire-format signing block independently of checker constants.
 
-    The block size field counts everything after the leading size field, so a
-    v2-shaped block of ``block`` bytes is ``len(block) + 24`` in total.
+    Its total length is ``len(pairs) + 32``. Both uint64 sizes exclude only the
+    first size field, so each stores ``len(pairs) + 24``. The last 16 bytes,
+    immediately before the ZIP central directory, are the literal magic.
     """
-    eocd = apk.rfind(apk_check.ZIP_END_OF_CENTRAL_DIRECTORY)
+    eocd = apk.rfind(b"PK\x05\x06")
     (central_offset,) = struct.unpack_from("<I", apk, eocd + 16)
-    body = len(block) + 24
-    signed = (struct.pack("<Q", body) + apk_check.APK_SIGNING_MAGIC
-              + block + struct.pack("<Q", body))
+    size = len(pairs) + 24
+    signed = (struct.pack("<Q", size) + pairs + struct.pack("<Q", size)
+              + b"APK Sig Block 42")
     updated = bytearray(apk[:central_offset] + signed + apk[central_offset:])
     struct.pack_into("<I", updated, eocd + len(signed) + 16,
                      central_offset + len(signed))
@@ -439,6 +450,47 @@ def aapt_dump(metadata: dict | None = None, *, drop: tuple[str, ...] = (),
         lines.append(f"      ({'default'}) (string8) {decode_value(values[key])}")
         lines.append("")
     return "\n".join(lines) + "\n"
+
+
+class ManifestFixtureTest(unittest.TestCase):
+    def test_package_attribute_name_is_literal_and_unqualified(self) -> None:
+        root = apk_check.parse_binary_xml(build_manifest())
+        package = root.attribute("package", "")
+        self.assertIsNotNone(package)
+        self.assertEqual(package.name, "package")
+        self.assertEqual(package.namespace, "")
+        self.assertEqual(package.value, "com.azurekiln.qfli.cpp.toolchain")
+        self.assertIsNone(root.attribute(package.value, ""))
+        self.assertIsNone(root.attribute("package"))
+
+    def test_android_attributes_keep_the_android_namespace(self) -> None:
+        root = apk_check.parse_binary_xml(build_manifest(
+            manifest_attributes=(("sharedUserId", "example.uid"), ("split", "base")),
+            application_attributes=(("label", "Toolchain"),),
+            manifest_children=(("uses-permission",
+                                (("name", "android.permission.INTERNET"),)),)))
+        android_uri = "http://schemas.android.com/apk/res/android"
+        for element in root.walk():
+            for attribute in element.attributes:
+                with self.subTest(element=element.name, attribute=attribute.name):
+                    unqualified = element is root and attribute.name in ("package", "split")
+                    self.assertEqual(attribute.namespace, "" if unqualified else android_uri)
+        application = next(child for child in root.children if child.name == "application")
+        for element in application.children:
+            self.assertEqual({attribute.name for attribute in element.attributes},
+                             {"name", "value"})
+            self.assertIsNone(element.attribute("name", ""))
+            self.assertIsNone(element.attribute("value", ""))
+
+    def test_android_lookup_does_not_accept_an_unqualified_name(self) -> None:
+        element = apk_check.BinaryXmlElement("meta-data")
+        element.attributes.append(apk_check.BinaryXmlAttribute(
+            "", "name", "com.azurekiln.qfli.toolchain.protocol"))
+        self.assertIsNone(element.attribute("name"))
+        self.assertEqual(element.attribute("name", "").value,
+                         "com.azurekiln.qfli.toolchain.protocol")
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "missing name"):
+            apk_check._require_string_attribute(element, "name")
 
 
 class CheckerTestCase(unittest.TestCase):
@@ -501,7 +553,8 @@ class GreenPackageTest(CheckerTestCase):
 
     def test_unicode_metadata_round_trips(self) -> None:
         metadata = dict(METADATA)
-        metadata["actions"] = '["编译", "run\\n", "quote\""]'
+        metadata["actions"] = json.dumps(["编译", "run\n", 'quote"'],
+                                         ensure_ascii=False)
         self.stage = write_stage(self.root / "stage-unicode", metadata=metadata)
         self.aapt_text = aapt_dump(metadata)
         report = self.run_check()
@@ -528,7 +581,7 @@ class PackageShapeFailureTest(CheckerTestCase):
         other = build_apk(other_release / "release.apk", self.stage)
         with self.assertRaisesRegex(apk_check.ApkCheckError,
                                     "differs from the explicit"):
-            self.run_check(other, other_release)
+            self.run_check(other, self.release)
 
     def test_v1_signature_entry_is_rejected(self) -> None:
         self.assertRejected("v1 signature", self.apk(
@@ -570,18 +623,27 @@ class PackageShapeFailureTest(CheckerTestCase):
         self.assertRejected("duplicate entry", apk)
 
     def test_encrypted_entry_is_rejected(self) -> None:
-        from unittest.mock import patch
-
-        apk = self.release / "encrypted.apk"
-        original = zipfile.ZipInfo.__init__
-
-        def patched(info, *args, **kwargs):
-            original(info, *args, **kwargs)
+        apk = self.apk()
+        # ZipFile clears flag_bits during writes. Patch both on-disk headers
+        # after writing, rather than mocking ZipInfo and producing plain ZIPs.
+        data = bytearray(apk.read_bytes())
+        with zipfile.ZipFile(apk) as archive:
+            central = archive.start_dir
+            infos = archive.infolist()
+        for info in infos:
+            self.assertEqual(data[central:central + 4], b"PK\x01\x02")
+            name_length, extra_length, comment_length = struct.unpack_from(
+                "<HHH", data, central + 28)
             if info.filename.endswith(".so"):
-                info.flag_bits |= 0x1
-
-        with patch.object(zipfile.ZipInfo, "__init__", patched):
-            build_apk(apk, self.stage)
+                (flags,) = struct.unpack_from("<H", data, central + 8)
+                struct.pack_into("<H", data, central + 8, flags | 0x1)
+                (flags,) = struct.unpack_from("<H", data, info.header_offset + 6)
+                struct.pack_into("<H", data, info.header_offset + 6, flags | 0x1)
+            central += 46 + name_length + extra_length + comment_length
+        apk.write_bytes(bytes(data))
+        with zipfile.ZipFile(apk) as archive:
+            self.assertTrue(all(info.flag_bits & 0x1 for info in archive.infolist()
+                                if info.filename.endswith(".so")))
         self.assertRejected("encrypted", apk)
 
     def test_missing_release_apk_argument_is_rejected(self) -> None:
@@ -589,6 +651,102 @@ class PackageShapeFailureTest(CheckerTestCase):
         empty.parent.mkdir(parents=True, exist_ok=True)
         empty.write_bytes(b"")
         self.assertRejected("APK is empty", empty)
+
+
+class SigningBlockTest(CheckerTestCase):
+    def test_fixture_places_trailing_size_then_magic_before_central_directory(self) -> None:
+        apk = self.apk(signature_block=True)
+        data = apk.read_bytes()
+        with zipfile.ZipFile(apk) as archive:
+            central = archive.start_dir
+        self.assertEqual(data[central - 16:central], b"APK Sig Block 42")
+        (size,) = struct.unpack_from("<Q", data, central - 24)
+        start = central - size - 8
+        self.assertEqual(struct.unpack_from("<Q", data, start)[0], size)
+        pair_size, identifier = struct.unpack_from("<QI", data, start + 8)
+        self.assertEqual(identifier, 0x7109871A)
+        self.assertEqual(pair_size, 4 + len(b"synthetic signer"))
+        self.assertEqual(data[start + 20:central - 24], b"synthetic signer")
+        self.assertNotEqual(data[start + 8:start + 24], b"APK Sig Block 42")
+
+    def test_v2_v3_and_v31_block_ids_are_all_rejected(self) -> None:
+        apk = self.apk()
+        unsigned = apk.read_bytes()
+        for identifier in (0x7109871A, 0xF05368C0, 0x1B93AD61):
+            with self.subTest(identifier=hex(identifier)):
+                value = b"not a cryptographic signature"
+                pair = struct.pack("<QI", 4 + len(value), identifier) + value
+                apk.write_bytes(_insert_signing_block(unsigned, pair))
+                self.assertTrue(apk_check._has_apk_signing_block(apk))
+                with self.assertRaisesRegex(apk_check.ApkCheckError, "APK Signing Block"):
+                    self.run_check(apk)
+
+    def test_magic_in_payload_is_not_a_signing_block(self) -> None:
+        apk = self.release / "payload-magic.apk"
+        with zipfile.ZipFile(apk, "w", zipfile.ZIP_STORED) as archive:
+            archive.writestr("payload", b"APK Sig Block 42" + b"\x00" * 64)
+        self.assertIn(b"APK Sig Block 42", apk.read_bytes())
+        self.assertFalse(apk_check._has_apk_signing_block(apk))
+
+    def test_recognized_footer_with_out_of_bounds_size_fails_closed(self) -> None:
+        apk = self.apk(signature_block=True)
+        signed = apk.read_bytes()
+        with zipfile.ZipFile(apk) as archive:
+            central = archive.start_dir
+        for invalid in (0, 23, central, 0xFFFFFFFFFFFFFFFF):
+            with self.subTest(size=invalid):
+                data = bytearray(signed)
+                struct.pack_into("<Q", data, central - 24, invalid)
+                apk.write_bytes(bytes(data))
+                with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                            "APK Signing Block size is outside"):
+                    apk_check._has_apk_signing_block(apk)
+
+    def test_recognized_footer_with_mismatched_leading_size_fails_closed(self) -> None:
+        apk = self.apk(signature_block=True)
+        data = bytearray(apk.read_bytes())
+        with zipfile.ZipFile(apk) as archive:
+            central = archive.start_dir
+        (size,) = struct.unpack_from("<Q", data, central - 24)
+        struct.pack_into("<Q", data, central - size - 8, size + 1)
+        apk.write_bytes(bytes(data))
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "APK Signing Block size fields differ"):
+            apk_check._has_apk_signing_block(apk)
+
+    def test_reads_are_bounded_and_do_not_materialize_pairs(self) -> None:
+        apk = self.apk()
+        value = b"x" * (128 * 1024)
+        pair = struct.pack("<QI", 4 + len(value), 0x7109871A) + value
+        data = _insert_signing_block(apk.read_bytes(), pair)
+        apk.write_bytes(data)
+        with zipfile.ZipFile(apk) as archive:
+            central = archive.start_dir
+        reads: list[tuple[int, int]] = []
+
+        class BoundedReader(io.BytesIO):
+            def read(self, count: int = -1) -> bytes:
+                if not 0 <= count <= 22 + 65535:
+                    raise AssertionError(f"unbounded signing-block read: {count}")
+                reads.append((self.tell(), count))
+                return super().read(count)
+
+        with mock.patch.object(Path, "open", return_value=BoundedReader(data)):
+            self.assertTrue(apk_check._has_apk_signing_block(apk))
+        self.assertEqual([count for _, count in reads],
+                         [min(len(data), 22 + 65535), 24, 8])
+        self.assertEqual(reads[-2:], [(central - 24, 24),
+                                     (central - len(pair) - 32, 8)])
+
+    def test_maximum_zip_comment_and_embedded_eocd_marker_are_supported(self) -> None:
+        apk = self.apk(signature_block=True)
+        data = bytearray(apk.read_bytes())
+        eocd = data.rfind(b"PK\x05\x06")
+        marker = b"PK\x05\x06bad"
+        comment = b"x" * (65535 - len(marker)) + marker
+        struct.pack_into("<H", data, eocd + 20, len(comment))
+        apk.write_bytes(bytes(data) + comment)
+        self.assertTrue(apk_check._has_apk_signing_block(apk))
 
 
 class ManifestFailureTest(CheckerTestCase):
@@ -606,7 +764,7 @@ class ManifestFailureTest(CheckerTestCase):
         self.assertManifestRejected("versionCode", version_code=2100000001)
 
     def test_invalid_version_name_is_rejected(self) -> None:
-        self.assertManifestRejected("missing versionName", version_name="")
+        self.assertManifestRejected("nonempty string", version_name="")
 
     def test_wrong_min_sdk_is_rejected(self) -> None:
         self.assertManifestRejected("minSdkVersion", min_sdk=21)
@@ -646,6 +804,11 @@ class ManifestFailureTest(CheckerTestCase):
     def test_split_name_is_rejected(self) -> None:
         self.assertManifestRejected("split name", manifest_attributes=(("split", "base"),))
 
+    def test_forbidden_android_manifest_attributes_are_rejected(self) -> None:
+        for name in ("versionCodeMajor", "sharedUserId", "requiredSplitTypes", "splitTypes"):
+            with self.subTest(attribute=name):
+                self.assertManifestRejected(name, manifest_attributes=((name, "1"),))
+
     def test_missing_meta_data_key_is_rejected(self) -> None:
         with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data keys differ"):
             self.run_check(self.apk(manifest=build_manifest(omit=("commands",))))
@@ -683,7 +846,8 @@ class ManifestFailureTest(CheckerTestCase):
 
     def test_truncated_manifest_is_rejected(self) -> None:
         truncated = build_manifest()[:60]
-        with self.assertRaisesRegex(apk_check.ApkCheckError, "truncated|program"):
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "binary XML: chunk runs past the parent chunk"):
             self.run_check(self.apk(manifest=truncated))
 
     def test_plain_text_manifest_is_rejected(self) -> None:
@@ -977,6 +1141,53 @@ class StagedInventoryFailureTest(CheckerTestCase):
 
 
 class GradleContractTest(unittest.TestCase):
+    def read_contract(self, text: str) -> dict:
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "build.gradle.kts"
+            script.write_text(text, encoding="utf-8")
+            return apk_check.read_gradle_version_contract(script)
+
+    def test_decimal_text_conversion_chain_is_accepted(self) -> None:
+        contract = self.read_contract(GRADLE_SCRIPT)
+        self.assertEqual(contract["properties"],
+                         ["qfliToolchainVersionName", "qfliToolchainVersionCode"])
+
+    def test_direct_version_property_binding_is_still_accepted(self) -> None:
+        contract = self.read_contract(
+            'val toolchainVersionName = requiredProperty("qfliToolchainVersionName")\n'
+            'val toolchainVersionCode = requiredProperty("qfliToolchainVersionCode")\n'
+            'versionCode = toolchainVersionCode\n'
+            'versionName = toolchainVersionName\n')
+        self.assertIn("qfliToolchainVersionCode", contract["properties"])
+
+    def test_broken_decimal_conversion_chains_are_rejected(self) -> None:
+        mutations = (
+            ('requiredProperty("qfliToolchainVersionCode")', '"7"'),
+            ('requiredProperty("qfliToolchainVersionCode")',
+             'requiredProperty("otherVersionCode")'),
+            ('= toolchainVersionCodeText.toIntOrNull()', '= otherText.toIntOrNull()'),
+            ('.toIntOrNull()', '.toInt()'),
+            ('Regex("[1-9][0-9]*")', 'Regex("[0-9]+")'),
+            ('it in 1..2100000000', 'it in 0..2100000000'),
+            ('} ?: throw GradleException', '} ?: fallbackCode // GradleException'),
+        )
+        for old, new in mutations:
+            with self.subTest(replacement=new):
+                changed = GRADLE_SCRIPT.replace(old, new)
+                self.assertNotEqual(changed, GRADLE_SCRIPT)
+                with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                            "does not bind versionCode"):
+                    self.read_contract(changed)
+
+    def test_converted_code_must_be_assigned_without_derivation(self) -> None:
+        for expression in ("1", "toolchainVersionCode + 1", "toolchainVersionCodeText"):
+            with self.subTest(expression=expression):
+                text = GRADLE_SCRIPT.replace("versionCode = toolchainVersionCode",
+                                             "versionCode = " + expression)
+                with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                            "does not assign the property versionCode"):
+                    self.read_contract(text)
+
     def test_committed_gradle_root_binds_explicit_version_properties(self) -> None:
         script = ROOT / "android/toolchain-extension/build.gradle.kts"
         contract = apk_check.read_gradle_version_contract(script)
@@ -992,6 +1203,15 @@ class GradleContractTest(unittest.TestCase):
                               'versionName = toolchainVersionName\n', encoding="utf-8")
             with self.assertRaisesRegex(apk_check.ApkCheckError, "qfliToolchainVersionName"):
                 apk_check.read_gradle_version_contract(script)
+
+    def test_commented_version_name_property_does_not_satisfy_binding(self) -> None:
+        text = GRADLE_SCRIPT.replace(
+            'val toolchainVersionName = requiredProperty("qfliToolchainVersionName").also {',
+            '// val toolchainVersionName = requiredProperty("qfliToolchainVersionName")\n'
+            'val toolchainVersionName = derivedName.also {',
+        )
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "qfliToolchainVersionName"):
+            self.read_contract(text)
 
     def test_derived_version_code_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
