@@ -16,8 +16,8 @@ test, lint, analyzer or install occurred. The stager audit is not repeated here.
 
 Frozen source for review: `tool/ci/inspect_android_link_inputs.py`, 970 lines,
 SHA-256 `f759221a2552bed5cfb2c928e8184ac0668cf0a6c4baa3872535b096080c69a8`,
-together with its source fixtures `tool/ci/test_android_link_inputs.py`, 438
-lines, SHA-256 `efc732de5105d6e4ecea7d58c1712dc71453e8e5c1db62b5601f0d5ef4fc7cca`.
+together with its source fixtures `tool/ci/test_android_link_inputs.py`, 456
+lines, SHA-256 `822c7046af082c26d20a51e879518135d279d16b6257f8581dbfd89d23369144`.
 Any later byte change to either file invalidates this note's contract section and
 needs a new review; these are the snapshots p7 reviews against. The fixtures are
 source-only: they build archives in memory and call the module's functions, so
@@ -344,3 +344,9 @@ that directory without executing its `__main__` block. The fixtures build all
 archives in memory and call the module directly, so they create no files outside
 temporary directories, download nothing, and launch no subprocess. They do not
 exercise a real artifact, a real NDK member, an APK or any device path.
+
+The absent-probe fixture asserts both output surfaces as they are defined:
+`findings[]` carries `code: "probe-absent"` with `severity: "absent"` in the JSON
+document, while stderr carries only the human `failure: <probe>: no occurrence ...`
+diagnostic. It does not expect the finding code on stderr, because
+the collector never prints codes there.

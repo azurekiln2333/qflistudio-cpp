@@ -411,11 +411,29 @@ class InvocationTest(unittest.TestCase):
         package = self.partial_package()
         code, out, err = package.run()
         self.assertEqual(code, 3)
-        self.assertIn("probe-absent", err)
         document = json.loads(out)
+        absent = [member["name"] for member in document["members"]
+                  if member["status"] == "absent"]
         self.assertEqual(len(document["members"]), 7)
-        self.assertEqual(sum(member["status"] == "absent"
-                             for member in document["members"]), 6)
+        self.assertEqual(len(absent), 6)
+        self.assertEqual(sorted(absent),
+                         sorted(name for name in collector.PROBES
+                                if name not in collector.RUNTIME_PROBES))
+
+        # The code and severity live in the JSON document; stderr carries the
+        # human diagnostic only. Assert both surfaces as they actually are.
+        absent_findings = [item for item in document["findings"]
+                           if item["code"] == "probe-absent"]
+        self.assertEqual(len(absent_findings), 6)
+        for item in absent_findings:
+            self.assertEqual(item["severity"], "absent")
+        for probe in absent:
+            message = (f"{probe}: no occurrence for arm64-v8a in the package "
+                       f"or its data ZIP")
+            self.assertIn(f"failure: {message}", err)
+            self.assertIn(message, [item["message"] for item in absent_findings])
+        self.assertEqual(sum(line.startswith("failure: ")
+                             for line in err.splitlines()), 6)
 
     def test_allow_absent_probe_reports_zero(self):
         package = self.partial_package()
