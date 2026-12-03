@@ -388,6 +388,7 @@ jobs:
           MEMBERS = ('crtbegin_so.o', 'crtend_so.o', 'libc.so', 'libm.so',
                      'libdl.so', 'libc++.so', 'libc++_shared.so')
           identity = report.get('identity') or {}
+          build = report.get('build') or {}
           problems = []
           if report.get('abi') != os.environ['ABI']:
               problems.append(f"abi is {report.get('abi')!r}")
@@ -401,10 +402,10 @@ jobs:
               problems.append('archived build manifest sourceCommit '
                               + repr(identity['sourceCommit']) + ' is not the pinned '
                               + repr(os.environ['EVIDENCE_SOURCE_COMMIT']))
-          if str(identity.get('runId')) != os.environ['EVIDENCE_RUN_ID']:
-              problems.append(f"archived build manifest runId is {identity.get('runId')!r}")
-          if str(identity.get('runAttempt')) != os.environ['EVIDENCE_RUN_ATTEMPT']:
-              problems.append(f"archived build manifest runAttempt is {identity.get('runAttempt')!r}")
+          if str(build.get('runId')) != os.environ['EVIDENCE_RUN_ID']:
+              problems.append(f"archived build manifest runId is {build.get('runId')!r}")
+          if str(build.get('runAttempt')) != os.environ['EVIDENCE_RUN_ATTEMPT']:
+              problems.append(f"archived build manifest runAttempt is {build.get('runAttempt')!r}")
           members = report.get('members') or []
           missing = [probe for probe in MEMBERS if probe not in {m.get('name') for m in members}]
           if missing:
