@@ -18,5 +18,5 @@
   "subtasks": [],
   "children": [],
   "relatedFiles": [],
-  "notes": "User explicitly approved creation and continuation of the frozen assigned scope. Immutable Next amendment 2 is 9e74ae678acf87573700161c38bc83e4aa09334f; amendment 1 OHOS, capability, runtime and release rules remain in force. Initial inputs are source-only. Core S3 and Next hosted-gate green implementation pins remain owner handoffs. Coordinator owns Git, PR, hosted validation and final closure."
+  "notes": "User explicitly approved creation and continuation of the frozen assigned scope. Immutable Next amendment 3 is 2ceb001003b4185b01544242116bb7fb0d07e1e4; prior snapshot, OHOS, runtime and release rules remain in force. Initial inputs are source-only, single-entry and empty-options. Core S3 and Next hosted-gate green implementation pins remain owner handoffs. Coordinator owns Git, PR, hosted validation and final closure."
 }

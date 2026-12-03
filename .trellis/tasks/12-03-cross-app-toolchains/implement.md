@@ -20,12 +20,12 @@
 | p2 | New Android native action driver and its private source helpers |
 | p3 | New driver contract/process tests; no driver or workflow edits |
 | p4 | Independent `android/toolchain-extension/` source project |
-| p5 | Native staging/ELF inventory helpers and focused packager tests |
-| p6 | OHOS language runtime adapter after approved Core interface handoff |
+| p5 | Hosted link-time ELF evidence collector and research receipt |
+| p6 | Android event writer; OHOS adapter after approved Core handoff |
 | p7 | Release record/writer handoff review; later isolated receipt helpers |
 | p8 | Canonical capability semantic review and cross-platform evidence |
 | p9 | Focused hosted workflow integration after source interfaces stabilize |
-| coordinator | Task/specs, API decisions, Git/PR/CI, pins and release manifest |
+| coordinator | Staging helper/tests, task/specs, API decisions, Git/PR/CI and pins |
 
 Workers do not stage, commit, push or run local checks. Independent reviews use
 source and Git metadata. Only hosted runs execute parsers, tests and builds.
