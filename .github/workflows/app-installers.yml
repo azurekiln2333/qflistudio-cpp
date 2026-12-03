@@ -485,6 +485,34 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+  toolchain-extension-smoke:
+    name: Android toolchain extension synthetic Gradle smoke
+    needs: [ci-tests, actionlint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qfli_c
+          persist-credentials: false
+      - name: Install the pinned SDK, Build Tools and NDK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' \
+            'build-tools;36.0.0' \
+            'ndk;27.0.12077973'
+      - name: Assemble the extension from synthetic input and check the APK
+        run: |
+          set -euo pipefail
+          # The runner exports JDK 17 through its process environment. Job-level
+          # env cannot read it, so it is read here and a missing value fails.
+          export JAVA_HOME="${JAVA_HOME_17_X64:?hosted JDK17 missing}"
+          bash tool/ci/run_android_extension_smoke.sh
+
   native-artifacts:
     if: ${{ !inputs.native_run_id && (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android' || inputs.target == 'ios' || inputs.target == 'ohos') }}
     name: Build native dependencies
