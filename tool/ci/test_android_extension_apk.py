@@ -605,7 +605,7 @@ class PackageShapeFailureTest(CheckerTestCase):
     def test_native_bytes_must_match_staged_hashes(self) -> None:
         self.assertRejected("raw SHA-256", self.apk(
             replace={"lib/arm64-v8a/libqfli_toolchain.so":
-                     lambda _data: b"\x7fELFtampered"}))
+                     lambda data: data[:-1] + bytes([data[-1] ^ 0xFF])}))
 
     def test_asset_bytes_must_match_staged_documents(self) -> None:
         self.assertRejected("disagrees with the staged document", self.apk(
