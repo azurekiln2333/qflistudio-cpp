@@ -178,6 +178,30 @@ jobs:
       - name: Run Python unit tests
         run: python3 -I -m unittest discover -s tool/ci -p 'test_*.py'
 
+  toolchain-source-checks:
+    name: Android toolchain utility source checks
+    needs: [ci-tests, actionlint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qfli_c
+          persist-credentials: false
+      - name: Install the pinned Android NDK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.0.12077973'
+      - name: Compile utility sources on host and both ABIs
+        env:
+          NDK_VERSION: 27.0.12077973
+        run: bash tool/ci/run_android_toolchain_source_checks.sh
+      - name: Run the explicit driver utility suite
+        run: python3 -I -B tool/ci/test_android_toolchain_driver.py -v
+
   toolchain-link-evidence:
     name: Android toolchain link-input evidence
     needs: [ci-tests, actionlint]
