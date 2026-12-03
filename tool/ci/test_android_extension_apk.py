@@ -1,0 +1,1021 @@
+"""Source-only tests for the hosted Android extension APK verifier.
+
+The fixtures are synthetic: this module builds binary XML and ZIP archives in
+memory so the checker's contract can be reviewed without an Android build.
+A real Gradle/APK run is a hosted GitHub Actions claim, not a local one.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest import mock
+import xml.sax.saxutils
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MODULE_PATH = ROOT / "tool/ci/check_android_extension_apk.py"
+SPEC = importlib.util.spec_from_file_location("check_android_extension_apk", MODULE_PATH)
+assert SPEC is not None and SPEC.loader is not None
+apk_check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(apk_check)
+
+
+METADATA = {
+    "protocol": "qfli-toolchain/1",
+    "language": "cpp",
+    "version": "1.0.0",
+    "actions": "[]",
+    "commands": "{}",
+    "assets_version": "1",
+    "manifest": "qfli-toolchain/manifest.json",
+}
+META_PREFIX = "com.azurekiln.qfli.toolchain."
+
+
+def android_escape(value: str) -> str:
+    """Escape one value the way the staging helper does (Android, then XML)."""
+    escaped = (value.replace("\\", "\\\\").replace('"', '\\"')
+               .replace("'", "\\'").replace("\n", "\\n")
+               .replace("\r", "\\u000d").replace("\t", "\\t"))
+    return xml.sax.saxutils.escape('"' + escaped + '"')
+
+
+def staged_xml(metadata: dict | None = None) -> str:
+    values = METADATA if metadata is None else metadata
+    body = "".join(
+        f'    <string name="{name}" translatable="false" formatted="false">'
+        f'{android_escape(values[key])}</string>\n'
+        for key, name in apk_check.STRING_RESOURCES
+    )
+    return ('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+            + body + "</resources>\n")
+
+
+# --- Binary XML construction ---------------------------------------------
+
+POOL = 0x0001
+RESOURCE_MAP = 0x0180
+NS_START = 0x0100
+NS_END = 0x0101
+ELEMENT_START = 0x0102
+ELEMENT_END = 0x0103
+
+
+def _pool(strings: list[str], *, utf8: bool = False) -> bytes:
+    offsets: list[int] = []
+    data = bytearray()
+    if utf8:
+        for value in strings:
+            offsets.append(len(data))
+            encoded = value.encode("utf-8")
+            units = len(value)
+            assert units < 0x8000 and len(encoded) < 0x8000
+            data += bytes([units, len(encoded)]) + encoded + b"\x00"
+    else:
+        for value in strings:
+            offsets.append(len(data))
+            encoded = value.encode("utf-16-le")
+            units = len(encoded) // 2
+            assert units < 0x8000
+            data += struct.pack("<H", units) + encoded + b"\x00\x00"
+    while len(data) % 4:
+        data += b"\x00"
+    header = 28
+    strings_start = header + 4 * len(strings)
+    chunk_size = strings_start + len(data)
+    flags = 0x100 if utf8 else 0
+    return (struct.pack("<HHIIIIII", POOL, header, chunk_size, len(strings),
+                        0, flags, strings_start, 0)
+            + b"".join(struct.pack("<I", offset) for offset in offsets)
+            + bytes(data))
+
+
+def _resource_map(count: int) -> bytes:
+    return struct.pack("<HHI", RESOURCE_MAP, 8, 8 + 4 * count) + b"\x00" * (4 * count)
+
+
+def _namespace(chunk_type: int, prefix: int, uri: int) -> bytes:
+    return (struct.pack("<HHIII", chunk_type, 16, 24, 0, 0)
+            + struct.pack("<II", prefix, uri))
+
+
+def _element_start(name: int, attributes: list[tuple[int, int, int, int, int]]) -> bytes:
+    extension = struct.pack("<IIHHHHHH", 0xFFFFFFFF, name, 20, 20,
+                            len(attributes), 0, 0, 0)
+    body = b"".join(
+        struct.pack("<IIIHBBI", namespace, attribute_name, raw_value, 8, 0,
+                    data_type, data)
+        for namespace, attribute_name, raw_value, data_type, data in attributes
+    )
+    size = 16 + len(extension) + len(body)
+    return struct.pack("<HHIII", ELEMENT_START, 16, size, 0, 0) + extension + body
+
+
+def _element_end(name: int) -> bytes:
+    return struct.pack("<HHIIIII", ELEMENT_END, 16, 24, 0, 0, 0xFFFFFFFF, name)
+
+
+def build_manifest(
+    *,
+    package: str = apk_check.PACKAGE_NAME,
+    version_name: str = "1.0.0",
+    version_code: int = 1,
+    min_sdk: int = 24,
+    target_sdk: int = 36,
+    has_code: bool | None = False,
+    extract_native_libs: bool | None = True,
+    application_attributes: tuple[tuple[str, str], ...] = (),
+    manifest_attributes: tuple[tuple[str, str], ...] = (),
+    application_children: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (),
+    manifest_children: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (),
+    metadata_keys: tuple[str, ...] = apk_check.RESOURCE_KEYS,
+    metadata_ids: dict | None = None,
+    omit: tuple[str, ...] = (),
+    metadata_value_as_string: bool = False,
+    debuggable: bool | None = None,
+    utf8: bool = False,
+) -> bytes:
+    """Encode a merged manifest the way AAPT writes it.
+
+    Child elements are declared, not pre-encoded, so every chunk shares the
+    document's single string pool exactly like a real compiled manifest.
+    """
+    strings: list[str] = []
+    index: dict[str, int] = {}
+
+    def intern(value: str) -> int:
+        if value not in index:
+            index[value] = len(strings)
+            strings.append(value)
+        return index[value]
+
+    namespace_uri = intern(apk_check.ANDROID_NS)
+    prefix = intern("android")
+    children = (*application_children, *manifest_children)
+    for literal in (
+        "manifest", "application", "uses-sdk", "meta-data", "name", "value",
+        "versionName", "versionCode", "minSdkVersion", "targetSdkVersion",
+        "hasCode", "extractNativeLibs", "debuggable", "label", "literal",
+        *apk_check.RESOURCE_NAMES,
+        *(f"com.azurekiln.qfli.toolchain.{key}" for key in metadata_keys),
+        *(name for name, _ in application_attributes),
+        *(value for _, value in application_attributes),
+        *(name for name, _ in manifest_attributes),
+        *(value for _, value in manifest_attributes),
+        *(name for name, _ in children),
+        *(attribute for _, attributes in children for attribute, _ in attributes),
+        *(value for _, attributes in children for _, value in attributes),
+    ):
+        intern(literal)
+    package_index = intern(package)
+    version_name_index = intern(version_name)
+
+    def attribute(name: str, value: str,
+                  namespace: int = namespace_uri) -> tuple[int, int, int, int, int]:
+        value_index = intern(value)
+        return (namespace, index[name], value_index, apk_check.TYPE_STRING, value_index)
+
+    def encode(name: str, attributes: tuple[tuple[str, str], ...]) -> bytes:
+        encoded = [attribute(attribute_name, value, 0xFFFFFFFF)
+                   for attribute_name, value in attributes]
+        return (_element_start(index[name], encoded) + _element_end(index[name]))
+
+    meta_chunks = b""
+    for key in metadata_keys:
+        if key in omit:
+            continue
+        entry_name = f"{META_PREFIX}{key}"
+        if metadata_value_as_string:
+            value_attribute = attribute("value", "literal", 0xFFFFFFFF)
+        else:
+            resource_id = (metadata_ids or {}).get(key, resource_id_for(key))
+            value_attribute = (0xFFFFFFFF, index["value"], 0xFFFFFFFF,
+                               apk_check.TYPE_REFERENCE, resource_id)
+        meta_chunks += _element_start(index["meta-data"], [
+            attribute("name", entry_name, 0xFFFFFFFF),
+            value_attribute,
+        ])
+        meta_chunks += _element_end(index["meta-data"])
+
+    attributes: list[tuple[int, int, int, int, int]] = []
+    if has_code is not None:
+        attributes.append((namespace_uri, index["hasCode"], 0xFFFFFFFF,
+                           apk_check.TYPE_INT_BOOLEAN,
+                           apk_check.BOOLEAN_TRUE if has_code else 0))
+    if extract_native_libs is not None:
+        attributes.append((namespace_uri, index["extractNativeLibs"], 0xFFFFFFFF,
+                           apk_check.TYPE_INT_BOOLEAN,
+                           apk_check.BOOLEAN_TRUE if extract_native_libs else 0))
+    if debuggable is not None:
+        attributes.append((namespace_uri, index["debuggable"], 0xFFFFFFFF,
+                           apk_check.TYPE_INT_BOOLEAN,
+                           apk_check.BOOLEAN_TRUE if debuggable else 0))
+    attributes.extend(attribute(name, value, 0xFFFFFFFF)
+                      for name, value in application_attributes)
+
+    manifest_typed: list[tuple[int, int, int, int, int]] = [
+        (0xFFFFFFFF, package_index, package_index, apk_check.TYPE_STRING, package_index),
+        (namespace_uri, index["versionName"], version_name_index,
+         apk_check.TYPE_STRING, version_name_index),
+        (namespace_uri, index["versionCode"], 0xFFFFFFFF,
+         apk_check.TYPE_INT_DEC, version_code),
+    ]
+    manifest_typed.extend(attribute(name, value, 0xFFFFFFFF)
+                          for name, value in manifest_attributes)
+
+    sdk_attributes = [
+        (namespace_uri, index["minSdkVersion"], 0xFFFFFFFF,
+         apk_check.TYPE_INT_DEC, min_sdk),
+        (namespace_uri, index["targetSdkVersion"], 0xFFFFFFFF,
+         apk_check.TYPE_INT_DEC, target_sdk),
+    ]
+
+    body = _namespace(NS_START, prefix, namespace_uri)
+    body += _element_start(index["manifest"], manifest_typed)
+    body += _element_start(index["uses-sdk"], sdk_attributes)
+    body += _element_end(index["uses-sdk"])
+    body += b"".join(encode(name, attributes) for name, attributes in manifest_children)
+    body += _element_start(index["application"], attributes)
+    body += b"".join(encode(name, attributes) for name, attributes in application_children)
+    body += meta_chunks
+    body += _element_end(index["application"])
+    body += _element_end(index["manifest"])
+    body += _namespace(NS_END, prefix, namespace_uri)
+
+    payload = _pool(strings, utf8=utf8) + _resource_map(len(strings)) + body
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(payload)) + payload
+
+
+# --- Synthetic staged root and APK ---------------------------------------
+
+GRADLE_SCRIPT = '''\
+val toolchainVersionName = requiredProperty("qfliToolchainVersionName").also {
+    require(Regex("[0-9][A-Za-z0-9._-]{0,63}").matches(it))
+}
+val toolchainVersionCode = requiredProperty("qfliToolchainVersionCode")
+android {
+    defaultConfig {
+        versionCode = toolchainVersionCode
+        versionName = toolchainVersionName
+    }
+}
+'''
+
+
+def native_bytes(abi: str, kind: str) -> bytes:
+    return (b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8
+            + abi.encode("ascii") + b"\x00" + kind.encode("ascii") + b"\x00" * 32)
+
+
+def resource_id_for(key: str) -> int:
+    """Return the synthetic resource id used for one metadata key."""
+    index = [name for name in apk_check.RESOURCE_KEYS].index(key)
+    return 0x7F010000 + index
+
+
+def write_stage(root: Path, *, extra_native: dict | None = None,
+                assets: dict | None = None, metadata: dict | None = None,
+                extra_assets: dict | None = None) -> Path:
+    """Write the same file set the staging helper emits for a green input."""
+    metadata = dict(METADATA if metadata is None else metadata)
+    members = {abi: {"libc++_shared.so": native_bytes(abi, "shared"),
+                     "libqfli_toolchain.so": native_bytes(abi, "pie")}
+               for abi in apk_check.ABIS}
+    for abi, extra in (extra_native or {}).items():
+        members[abi].update(extra)
+    for abi, files in members.items():
+        directory = root / "jniLibs" / abi
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, data in files.items():
+            (directory / name).write_bytes(data)
+    asset_root = root / "assets/qfli-toolchain"
+    asset_root.mkdir(parents=True, exist_ok=True)
+    documents = {
+        "manifest.json": {"schema": 1, "platform": "android"},
+        "capabilities.json": {"schema": 1, "language": "cpp", "languages": ["c", "cpp"]},
+    }
+    documents.update(assets or {})
+    for name, document in documents.items():
+        (asset_root / name).write_text(
+            json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8")
+    for name, data in (extra_assets or {}).items():
+        path = asset_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    resource = root / "res/values/qfli_toolchain_metadata.xml"
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    resource.write_text(staged_xml(metadata), encoding="utf-8")
+    return root
+
+
+def build_apk(path: Path, stage_root: Path, *,
+              manifest: bytes | None = None,
+              extra_entries: dict | None = None,
+              drop: tuple[str, ...] = (),
+              replace: dict | None = None,
+              signature_block: bool = False) -> Path:
+    """Write one unsigned APK whose payload mirrors the staged root."""
+    entries: list[tuple[str, bytes]] = []
+    entries.append(("AndroidManifest.xml", build_manifest() if manifest is None else manifest))
+    for abi in apk_check.ABIS:
+        for member in sorted((stage_root / "jniLibs" / abi).iterdir()):
+            entries.append((f"lib/{abi}/{member.name}", member.read_bytes()))
+    asset_root = stage_root / "assets"
+    for member in sorted((asset_root / "qfli-toolchain").rglob("*")):
+        if member.is_file():
+            entries.append((f"assets/{member.relative_to(asset_root).as_posix()}",
+                            member.read_bytes()))
+    entries.append(("resources.arsc", b"\x02\x00\x0c\x00" + b"\x00" * 8))
+    entries = [(name, data) for name, data in entries if name not in drop]
+    for name, transform in (replace or {}).items():
+        present = [existing for existing, _ in entries]
+        assert name in present, f"replace target is absent: {name}"
+        entries = [(existing, transform(payload) if existing == name else payload)
+                   for existing, payload in entries]
+    for name, data in (extra_entries or {}).items():
+        entries.append((name, data))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries:
+            archive.writestr(name, data)
+    if signature_block:
+        path.write_bytes(_insert_signing_block(path.read_bytes(), b""))
+    return path
+
+
+def patch_declared_sizes(path: Path, sizes: dict) -> Path:
+    """Rewrite central-directory uncompressed sizes without touching payloads."""
+    with zipfile.ZipFile(path) as archive:
+        central = archive.start_dir
+        infos = archive.infolist()
+    data = bytearray(path.read_bytes())
+    for info in infos:
+        if info.filename not in sizes:
+            continue
+        header = data.find(b"PK\x01\x02", central)
+        while header >= 0:
+            (name_length,) = struct.unpack_from("<H", data, header + 28)
+            name = bytes(data[header + 46:header + 46 + name_length]).decode("utf-8")
+            if name == info.filename:
+                struct.pack_into("<I", data, header + 24, sizes[info.filename])
+                break
+            header = data.find(b"PK\x01\x02", header + 4)
+        else:
+            raise AssertionError(f"central directory entry is absent: {info.filename}")
+    path.write_bytes(bytes(data))
+    return path
+
+
+def _insert_signing_block(apk: bytes, block: bytes) -> bytes:
+    """Insert a structurally valid APK Signing Block before the central directory.
+
+    The block size field counts everything after the leading size field, so a
+    v2-shaped block of ``block`` bytes is ``len(block) + 24`` in total.
+    """
+    eocd = apk.rfind(apk_check.ZIP_END_OF_CENTRAL_DIRECTORY)
+    (central_offset,) = struct.unpack_from("<I", apk, eocd + 16)
+    body = len(block) + 24
+    signed = (struct.pack("<Q", body) + apk_check.APK_SIGNING_MAGIC
+              + block + struct.pack("<Q", body))
+    updated = bytearray(apk[:central_offset] + signed + apk[central_offset:])
+    struct.pack_into("<I", updated, eocd + len(signed) + 16,
+                     central_offset + len(signed))
+    return bytes(updated)
+
+
+def decode_value(value: str) -> str:
+    """Render one aapt-quoted literal the way aapt dump resources prints it."""
+    body = (value.replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r"))
+    return f'"{body}"'
+
+
+def aapt_dump(metadata: dict | None = None, *, drop: tuple[str, ...] = (),
+              override: dict | None = None, ids: dict | None = None) -> str:
+    """Render the subset of aapt dump resources this checker consumes."""
+    values = METADATA if metadata is None else metadata
+    values = {**values, **(override or {})}
+    ids = {**{key: resource_id_for(key) for key in apk_check.RESOURCE_KEYS},
+           **(ids or {})}
+    lines = ["Package Resources:",
+             f"type 0 configCount=1 entryCount={len(apk_check.RESOURCE_KEYS)}", ""]
+    for key, name in apk_check.STRING_RESOURCES:
+        if key in drop or name in drop:
+            continue
+        identifier = ids[key]
+        lines.append(f"    spec resource 0x{identifier:08x}"
+                     f" {apk_check.PACKAGE_NAME}:string/{name}: flags=0x00000000")
+        lines.append(f"    resource 0x{identifier:08x}"
+                     f" {apk_check.PACKAGE_NAME}:string/{name}: t=0x03 d=0x00000000"
+                     " (s=0x0008 r=0x00)")
+        lines.append(f"      ({'default'}) (string8) {decode_value(values[key])}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+class CheckerTestCase(unittest.TestCase):
+    """Build one synthetic release tree per test and exercise the checker."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name).resolve()
+        self.release = self.root / "release"
+        self.release.mkdir()
+        self.stage = write_stage(self.root / "stage")
+        self.gradle = self.root / "build.gradle.kts"
+        self.gradle.write_text(GRADLE_SCRIPT, encoding="utf-8")
+        self.aapt = self.root / "aapt"
+        self.aapt.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.aapt_text = aapt_dump()
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def apk(self, name: str = "qfli-cpp-toolchain-1.0.0-arm64-x64-unsigned.apk",
+            release: Path | None = None, **kwargs) -> Path:
+        return build_apk((release or self.release) / name, self.stage, **kwargs)
+
+    def run_check(self, apk: Path | None = None, release: Path | None = None) -> dict:
+        target = apk or self.apk()
+        with mock.patch.object(
+                apk_check, "decode_apk_resources",
+                side_effect=lambda _aapt, _apk: apk_check.parse_decoded_string_resources(
+                    self.aapt_text)):
+            return apk_check.check_extension_apk(
+                target, release or self.release, self.stage, self.gradle, self.aapt)
+
+
+class GreenPackageTest(CheckerTestCase):
+    def test_complete_unsigned_package_passes(self) -> None:
+        report = self.run_check()
+        self.assertEqual(report["manifest"]["package"], apk_check.PACKAGE_NAME)
+        self.assertEqual(report["manifest"]["versionName"], METADATA["version"])
+        self.assertFalse(report["manifest"]["hasCode"])
+        self.assertTrue(report["manifest"]["extractNativeLibs"])
+        self.assertEqual(sorted(report["payload"]["abis"]), sorted(apk_check.ABIS))
+        self.assertEqual(report["resources"],
+                         {name: METADATA[key]
+                          for key, name in apk_check.STRING_RESOURCES})
+        self.assertFalse(report["unsigned"]["signingBlock"])
+        self.assertEqual(report["gradle"]["properties"],
+                         ["qfliToolchainVersionName", "qfliToolchainVersionCode"])
+
+    def test_release_basename_is_not_assumed(self) -> None:
+        first = self.root / "release-first"
+        second = self.root / "release-nested/deep"
+        first.mkdir()
+        second.mkdir(parents=True)
+        self.run_check(self.apk("toolchain-release-unsigned.apk", release=first), first)
+        self.run_check(self.apk("renamed.apk", release=second), second)
+
+    def test_utf8_string_pool_is_accepted(self) -> None:
+        self.run_check(self.apk(manifest=build_manifest(utf8=True)))
+
+    def test_unicode_metadata_round_trips(self) -> None:
+        metadata = dict(METADATA)
+        metadata["actions"] = '["编译", "run\\n", "quote\""]'
+        self.stage = write_stage(self.root / "stage-unicode", metadata=metadata)
+        self.aapt_text = aapt_dump(metadata)
+        report = self.run_check()
+        self.assertEqual(report["resources"]["qfli_toolchain_actions"],
+                         metadata["actions"])
+
+
+class PackageShapeFailureTest(CheckerTestCase):
+    def assertRejected(self, pattern: str, apk: Path | None = None) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, pattern):
+            self.run_check(apk)
+
+    def test_two_release_apks_are_rejected(self) -> None:
+        apk = self.apk()
+        build_apk(self.release / "second.apk", self.stage)
+        self.assertRejected("exactly one APK", apk)
+
+    def test_missing_release_root_apk_is_rejected(self) -> None:
+        self.assertRejected("exactly one APK", self.release / "absent.apk")
+
+    def test_explicit_apk_must_be_the_discovered_one(self) -> None:
+        self.apk()
+        other_release = self.root / "elsewhere"
+        other = build_apk(other_release / "release.apk", self.stage)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "differs from the explicit"):
+            self.run_check(other, other_release)
+
+    def test_v1_signature_entry_is_rejected(self) -> None:
+        self.assertRejected("v1 signature", self.apk(
+            extra_entries={"META-INF/CERT.SF": b"Signature-Version: 1.0\n",
+                           "META-INF/CERT.RSA": b"\x30\x82"}))
+
+    def test_signing_block_is_rejected(self) -> None:
+        self.assertRejected("APK Signing Block", self.apk(signature_block=True))
+
+    def test_dex_entry_is_rejected(self) -> None:
+        self.assertRejected("DEX", self.apk(extra_entries={"classes.dex": b"dex\n035\x00"}))
+
+    def test_uninventoried_native_member_is_rejected(self) -> None:
+        self.assertRejected("native entries differ", self.apk(
+            extra_entries={"lib/arm64-v8a/libextra.so": b"\x7fELF\x02\x01"}))
+
+    def test_missing_native_member_is_rejected(self) -> None:
+        self.assertRejected("native entries differ", self.apk(
+            drop=("lib/x86_64/libc++_shared.so",)))
+
+    def test_native_bytes_must_match_staged_hashes(self) -> None:
+        self.assertRejected("raw SHA-256", self.apk(
+            replace={"lib/arm64-v8a/libqfli_toolchain.so":
+                     lambda _data: b"\x7fELFtampered"}))
+
+    def test_asset_bytes_must_match_staged_documents(self) -> None:
+        self.assertRejected("disagrees with the staged document", self.apk(
+            replace={"assets/qfli-toolchain/manifest.json":
+                     lambda data: bytes([data[0] ^ 0xFF]) + data[1:]}))
+
+    def test_missing_capabilities_asset_is_rejected(self) -> None:
+        self.assertRejected("assets/qfli-toolchain/capabilities.json", self.apk(
+            drop=("assets/qfli-toolchain/capabilities.json",)))
+
+    def test_duplicate_zip_entry_is_rejected(self) -> None:
+        apk = self.apk()
+        with zipfile.ZipFile(apk, "a") as archive:
+            archive.writestr("AndroidManifest.xml", build_manifest())
+        self.assertRejected("duplicate entry", apk)
+
+    def test_encrypted_entry_is_rejected(self) -> None:
+        from unittest.mock import patch
+
+        apk = self.release / "encrypted.apk"
+        original = zipfile.ZipInfo.__init__
+
+        def patched(info, *args, **kwargs):
+            original(info, *args, **kwargs)
+            if info.filename.endswith(".so"):
+                info.flag_bits |= 0x1
+
+        with patch.object(zipfile.ZipInfo, "__init__", patched):
+            build_apk(apk, self.stage)
+        self.assertRejected("encrypted", apk)
+
+    def test_missing_release_apk_argument_is_rejected(self) -> None:
+        empty = self.release / "empty.apk"
+        empty.parent.mkdir(parents=True, exist_ok=True)
+        empty.write_bytes(b"")
+        self.assertRejected("APK is empty", empty)
+
+
+class ManifestFailureTest(CheckerTestCase):
+    def assertManifestRejected(self, pattern: str, **kwargs) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, pattern):
+            self.run_check(self.apk(manifest=build_manifest(**kwargs)))
+
+    def test_wrong_package_is_rejected(self) -> None:
+        self.assertManifestRejected("package is", package="com.example.toolchain")
+
+    def test_wrong_version_code_is_rejected(self) -> None:
+        self.assertManifestRejected("versionCode", version_code=0)
+
+    def test_version_code_above_the_gradle_limit_is_rejected(self) -> None:
+        self.assertManifestRejected("versionCode", version_code=2100000001)
+
+    def test_invalid_version_name_is_rejected(self) -> None:
+        self.assertManifestRejected("missing versionName", version_name="")
+
+    def test_wrong_min_sdk_is_rejected(self) -> None:
+        self.assertManifestRejected("minSdkVersion", min_sdk=21)
+
+    def test_wrong_target_sdk_is_rejected(self) -> None:
+        self.assertManifestRejected("targetSdkVersion", target_sdk=35)
+
+    def test_has_code_true_is_rejected(self) -> None:
+        self.assertManifestRejected("hasCode must be false", has_code=True)
+
+    def test_missing_has_code_is_rejected(self) -> None:
+        self.assertManifestRejected("missing hasCode", has_code=None)
+
+    def test_extract_native_libs_false_is_rejected(self) -> None:
+        self.assertManifestRejected("extractNativeLibs must be true",
+                                    extract_native_libs=False)
+
+    def test_debuggable_application_is_rejected(self) -> None:
+        self.assertManifestRejected("debuggable", debuggable=True)
+
+    def test_component_without_a_name_is_still_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "unexpected elements"):
+            self.run_check(self.apk(manifest=build_manifest(
+                application_children=(("service", ()),))))
+
+    def test_permission_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "unexpected elements"):
+            self.run_check(self.apk(manifest=build_manifest(
+                manifest_children=(("uses-permission",
+                                    (("name", "android.permission.INTERNET"),)),))))
+
+    def test_instrumentation_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "unexpected elements"):
+            self.run_check(self.apk(manifest=build_manifest(
+                application_children=(("instrumentation", (("name", "Runner"),)),))))
+
+    def test_split_name_is_rejected(self) -> None:
+        self.assertManifestRejected("split name", manifest_attributes=(("split", "base"),))
+
+    def test_missing_meta_data_key_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data keys differ"):
+            self.run_check(self.apk(manifest=build_manifest(omit=("commands",))))
+
+    def test_extra_meta_data_key_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data keys differ"):
+            self.run_check(self.apk(manifest=build_manifest(
+                metadata_keys=(*apk_check.RESOURCE_KEYS, "extra"))))
+
+    def test_meta_data_must_reference_a_compiled_resource(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "must reference a string resource"):
+            self.run_check(self.apk(manifest=build_manifest(
+                metadata_value_as_string=True)))
+
+    def test_wrong_version_name_against_staged_metadata_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "staged metadata.version"):
+            self.run_check(self.apk(manifest=build_manifest(version_name="2.0.0")))
+
+    def test_truncated_manifest_is_rejected(self) -> None:
+        truncated = build_manifest()[:60]
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "truncated|program"):
+            self.run_check(self.apk(manifest=truncated))
+
+    def test_plain_text_manifest_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "binary XML"):
+            self.run_check(self.apk(
+                manifest=b'<manifest package="com.azurekiln.qfli.cpp.toolchain"/>'))
+
+
+class StagedResourceFailureTest(CheckerTestCase):
+    def use_metadata(self, **overrides) -> None:
+        metadata = {**METADATA, **overrides}
+        self.stage = write_stage(self.root / "stage-alt", metadata=metadata)
+        self.aapt_text = aapt_dump(metadata)
+
+    def assertRejected(self, pattern: str) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, pattern):
+            self.run_check()
+
+    def test_empty_actions_json_is_rejected(self) -> None:
+        self.use_metadata(actions="")
+        self.assertRejected("actions is required|metadata.actions is empty")
+
+    def test_actions_must_be_json(self) -> None:
+        self.use_metadata(actions="not json")
+        self.assertRejected("actions/commands must be JSON")
+
+    def test_commands_must_be_a_json_object(self) -> None:
+        self.use_metadata(commands="[]")
+        self.assertRejected("commands must be a JSON object")
+
+    def test_protocol_value_is_fixed(self) -> None:
+        self.use_metadata(protocol="qfli-toolchain/2")
+        self.assertRejected("metadata.protocol")
+
+    def test_manifest_pointer_is_fixed(self) -> None:
+        self.use_metadata(manifest="qfli-toolchain/other.json")
+        self.assertRejected("metadata.manifest")
+
+    def test_staged_xml_must_quote_each_value(self) -> None:
+        resource = self.stage / apk_check.METADATA_RESOURCE
+        resource.write_text(staged_xml().replace(
+            '<string name="qfli_toolchain_language" translatable="false" '
+            'formatted="false">"cpp"',
+            '<string name="qfli_toolchain_language" translatable="false" '
+            'formatted="false">cpp', 1), encoding="utf-8")
+        self.assertRejected("one quoted Android string")
+
+    def test_missing_staged_resource_is_rejected(self) -> None:
+        resource = self.stage / apk_check.METADATA_RESOURCE
+        text = staged_xml().replace('    <string name="qfli_toolchain_manifest"'
+                                    ' translatable="false" formatted="false">'
+                                    '"qfli-toolchain/manifest.json"</string>\n', "")
+        resource.write_text(text, encoding="utf-8")
+        self.aapt_text = aapt_dump(drop=("qfli_toolchain_manifest",))
+        self.assertRejected("missing resources")
+
+    def test_translatable_resource_is_rejected(self) -> None:
+        resource = self.stage / apk_check.METADATA_RESOURCE
+        resource.write_text(staged_xml().replace(
+            'name="qfli_toolchain_protocol" translatable="false"',
+            'name="qfli_toolchain_protocol" translatable="true"'), encoding="utf-8")
+        self.assertRejected("must not be translatable")
+
+    def test_compiled_value_mismatch_is_rejected(self) -> None:
+        self.aapt_text = aapt_dump(override={"language": "c++"})
+        self.assertRejected("differs from staged metadata.language")
+
+    def test_missing_compiled_resource_is_rejected(self) -> None:
+        self.aapt_text = aapt_dump(drop=("qfli_toolchain_assets_version",))
+        self.assertRejected("compiled string resources differ")
+
+    def test_conflicting_compiled_values_are_rejected(self) -> None:
+        text = aapt_dump() + aapt_dump(override={"language": "cpp2"})
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "conflicting decoded values"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_aapt_escape_decoding_is_exact(self) -> None:
+        self.aapt_text = aapt_dump(override={"actions": '["a\\tb"]'})
+        parsed = apk_check.parse_decoded_string_resources(self.aapt_text)
+        self.assertEqual(parsed["qfli_toolchain_actions"]["value"],
+                         '["a\\tb"]')
+
+    def test_resource_without_a_declared_id_is_rejected(self) -> None:
+        text = "\n".join(
+            line.replace("0x7f010000", "")
+            for line in aapt_dump().splitlines()
+            if "spec resource" not in line)
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "no declared resource id"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_resource_declared_with_two_ids_is_rejected(self) -> None:
+        text = aapt_dump() + ("    spec resource 0x7f019999"
+                             " qfli:string/qfli_toolchain_protocol: flags=0x00000000")
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "two different ids"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_resource_without_a_compiled_value_is_rejected(self) -> None:
+        text = "\n".join([
+            "Package Resources:",
+            "    spec resource 0x7f010005"
+            " qfli:string/qfli_toolchain_assets_version: flags=0x00000000",
+            "    resource 0x7f010005"
+            " qfli:string/qfli_toolchain_assets_version: t=0x03 d=0x00000000",
+        ])
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "declares no compiled value"):
+            apk_check.parse_decoded_string_resources(text)
+
+
+class SwappedResourceTest(CheckerTestCase):
+    """A manifest may not alias one metadata key to another key's resource."""
+
+    def test_swapped_protocol_reference_is_rejected(self) -> None:
+        swapped = {"protocol": resource_id_for("language")}
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "but qfli_toolchain_protocol is"):
+            self.run_check(self.apk(manifest=build_manifest(metadata_ids=swapped)))
+
+    def test_swapped_language_reference_is_rejected(self) -> None:
+        swapped = {"language": resource_id_for("protocol")}
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "but qfli_toolchain_language is"):
+            self.run_check(self.apk(manifest=build_manifest(metadata_ids=swapped)))
+
+    def test_swapped_commands_and_actions_reference_is_rejected(self) -> None:
+        swapped = {"actions": resource_id_for("commands"),
+                   "commands": resource_id_for("actions")}
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data for actions"):
+            self.run_check(self.apk(manifest=build_manifest(metadata_ids=swapped)))
+
+    def test_aliasing_two_keys_to_one_resource_is_rejected(self) -> None:
+        shared = resource_id_for("actions")
+        self.aapt_text = aapt_dump(ids={"commands": shared})
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "aliases the resource"):
+            self.run_check(self.apk(manifest=build_manifest(
+                metadata_ids={"commands": shared})))
+
+    def test_all_seven_strings_present_does_not_excuse_a_swap(self) -> None:
+        # All seven staged strings and all seven compiled resources stay intact;
+        # only the meta-data reference for ``version`` is pointed elsewhere.
+        swapped = {"version": resource_id_for("assets_version")}
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "but qfli_toolchain_version is"):
+            self.run_check(self.apk(manifest=build_manifest(metadata_ids=swapped)))
+
+    def test_aapt_ids_must_match_the_manifest_references(self) -> None:
+        self.aapt_text = aapt_dump(ids={"language": 0x7F019ABC})
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "but qfli_toolchain_language is"):
+            self.run_check()
+
+    def test_string_value_that_looks_like_a_resource_is_not_a_declaration(self) -> None:
+        parsed = apk_check.parse_decoded_string_resources(aapt_dump())
+        self.assertEqual(set(parsed), set(apk_check.RESOURCE_NAMES))
+        self.assertEqual(parsed["qfli_toolchain_protocol"]["value"],
+                         METADATA["protocol"])
+
+    def test_other_resource_types_do_not_donate_values(self) -> None:
+        # A ``drawable/...`` block between two string blocks must end the first
+        # block instead of leaking its literal into the previous string.
+        text = aapt_dump().replace(
+            "    spec resource 0x7f010006",
+            "    spec resource 0x7f020000 qfli:drawable/decoy: flags=0x00000000\n"
+            "    resource 0x7f020000 qfli:drawable/decoy: t=0x03 d=0x00000000\n"
+            '      (default) (string8) "decoy"\n'
+            "    spec resource 0x7f010006", 1)
+        parsed = apk_check.parse_decoded_string_resources(text)
+        self.assertEqual(parsed["qfli_toolchain_manifest"]["value"],
+                         METADATA["manifest"])
+
+
+class AssetTreeTest(CheckerTestCase):
+    def test_all_staged_assets_are_required_in_the_apk(self) -> None:
+        self.stage = write_stage(
+            self.root / "stage-assets",
+            extra_assets={"data/sysroot.zip": b"PK\x03\x04payload",
+                          "data/notes.txt": b"direct data"})
+        report = self.run_check()
+        self.assertEqual(report["payload"]["assetCount"], 4)
+        self.assertIn("qfli-toolchain/data/sysroot.zip", report["payload"]["assets"])
+
+    def test_missing_declared_data_asset_is_rejected(self) -> None:
+        self.stage = write_stage(self.root / "stage-assets",
+                                 extra_assets={"data/sysroot.zip": b"payload"})
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "asset entries differ|assets tree"):
+            self.run_check(self.apk(drop=("assets/qfli-toolchain/data/sysroot.zip",)))
+
+    def test_tampered_data_asset_is_rejected(self) -> None:
+        self.stage = write_stage(self.root / "stage-assets",
+                                 extra_assets={"data/sysroot.zip": b"payload"})
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "SHA-256 disagrees with the staged asset"):
+            self.run_check(self.apk(
+                replace={"assets/qfli-toolchain/data/sysroot.zip":
+                         lambda _data: b"payloaX"}))
+
+    def test_undeclared_apk_asset_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "asset entries differ"):
+            self.run_check(self.apk(
+                extra_entries={"assets/qfli-toolchain/data/extra.bin": b"x"}))
+
+    def test_undeclared_asset_outside_payload_root_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "asset entries differ"):
+            self.run_check(self.apk(
+                extra_entries={"assets/qfli-toolchain-extra/leak.bin": b"x"}))
+
+    def test_asset_inside_a_subdirectory_is_hashed(self) -> None:
+        self.stage = write_stage(self.root / "stage-assets",
+                                 extra_assets={"data/deep/nested/blob.bin": b"blob"})
+        report = self.run_check()
+        self.assertIn("qfli-toolchain/data/deep/nested/blob.bin",
+                      report["payload"]["assets"])
+
+    def test_manifest_and_capabilities_must_stay_in_the_tree(self) -> None:
+        (self.stage / "assets/qfli-toolchain/capabilities.json").unlink()
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    r"missing qfli-toolchain/capabilities\.json"):
+            self.run_check()
+
+    def test_staged_asset_outside_the_payload_root_is_rejected(self) -> None:
+        (self.stage / "assets/stray.bin").write_bytes(b"stray")
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "undeclared entries"):
+            self.run_check()
+
+
+class DeclaredSizeTest(CheckerTestCase):
+    def test_oversize_declared_manifest_is_rejected_before_reading(self) -> None:
+        apk = patch_declared_sizes(self.apk(), {"AndroidManifest.xml": 8 * 1024 * 1024})
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "AndroidManifest.xml declares .* limit is"):
+            self.run_check(apk)
+
+    def test_oversize_declared_asset_is_rejected_before_reading(self) -> None:
+        apk = patch_declared_sizes(
+            self.apk(), {"assets/qfli-toolchain/manifest.json": 2 * 1024 * 1024})
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "declares .* limit is"):
+            self.run_check(apk)
+
+    def test_bounded_read_applies_the_caller_limit(self) -> None:
+        apk = self.apk()
+        with zipfile.ZipFile(apk) as archive:
+            info = archive.getinfo("AndroidManifest.xml")
+            with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                        "declares .* limit is 2"):
+                apk_check._bounded_zip_read(archive, info, 2, "AndroidManifest.xml")
+
+    def test_bounded_read_rejects_a_directory_entry(self) -> None:
+        apk = self.apk()
+        with zipfile.ZipFile(apk, "a") as archive:
+            archive.writestr("assets/qfli-toolchain/data/", b"")
+        with zipfile.ZipFile(apk) as archive:
+            info = archive.getinfo("assets/qfli-toolchain/data/")
+            with self.assertRaisesRegex(apk_check.ApkCheckError, "directory entry"):
+                apk_check._bounded_zip_read(archive, info, 1024, "data/")
+
+
+class StagedInventoryFailureTest(CheckerTestCase):
+    def test_unexpected_native_member_in_stage_is_rejected(self) -> None:
+        apk = self.apk()
+        path = self.stage / "jniLibs/x86_64/notes.txt"
+        path.write_text("payload", encoding="utf-8")
+        with self.assertRaisesRegex(apk_check.ApkCheckError, r"not a lib\*\.so member"):
+            self.run_check(apk)
+
+    def test_symlinked_native_member_is_rejected(self) -> None:
+        apk = self.apk()
+        path = self.stage / "jniLibs/x86_64/libextra.so"
+        path.symlink_to(self.root / "outside.so")
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "not a regular file|link"):
+            self.run_check(apk)
+
+    def test_missing_driver_in_stage_is_rejected(self) -> None:
+        apk = self.apk()
+        (self.stage / "jniLibs/arm64-v8a/libqfli_toolchain.so").unlink()
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "missing libqfli_toolchain.so"):
+            self.run_check(apk)
+
+    def test_missing_abi_directory_is_rejected(self) -> None:
+        apk = self.apk()
+        for member in (self.stage / "jniLibs/x86_64").iterdir():
+            member.unlink()
+        (self.stage / "jniLibs/x86_64").rmdir()
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "jniLibs/x86_64"):
+            self.run_check(apk)
+
+    def test_staging_escape_is_rejected(self) -> None:
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "not canonical|escapes"):
+            apk_check.staged_file(self.root, "jniLibs/../../escape.so")
+
+
+class GradleContractTest(unittest.TestCase):
+    def test_committed_gradle_root_binds_explicit_version_properties(self) -> None:
+        script = ROOT / "android/toolchain-extension/build.gradle.kts"
+        contract = apk_check.read_gradle_version_contract(script)
+        self.assertIn("qfliToolchainVersionName", contract["properties"])
+        self.assertIn("qfliToolchainVersionCode", contract["properties"])
+
+    def test_derived_version_name_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "build.gradle.kts"
+            script.write_text('val toolchainVersionName = "1.0.0"\n'
+                              'val toolchainVersionCode = "1"\n'
+                              'versionCode = toolchainVersionCode\n'
+                              'versionName = toolchainVersionName\n', encoding="utf-8")
+            with self.assertRaisesRegex(apk_check.ApkCheckError, "qfliToolchainVersionName"):
+                apk_check.read_gradle_version_contract(script)
+
+    def test_derived_version_code_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "build.gradle.kts"
+            script.write_text(
+                'val toolchainVersionName = requiredProperty("qfliToolchainVersionName")\n'
+                'val toolchainVersionCode = 7\n'
+                'versionCode = toolchainVersionCode\n'
+                'versionName = toolchainVersionName\n', encoding="utf-8")
+            with self.assertRaisesRegex(apk_check.ApkCheckError, "qfliToolchainVersionCode"):
+                apk_check.read_gradle_version_contract(script)
+
+    def test_unassigned_gradle_property_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "build.gradle.kts"
+            script.write_text(
+                'val toolchainVersionName = requiredProperty("qfliToolchainVersionName")\n'
+                'val toolchainVersionCode = requiredProperty("qfliToolchainVersionCode")\n'
+                'versionCode = 1\n'
+                'versionName = toolchainVersionName\n', encoding="utf-8")
+            with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                        "does not assign the property versionCode"):
+                apk_check.read_gradle_version_contract(script)
+
+
+class CliContractTest(CheckerTestCase):
+    def test_relative_arguments_are_rejected(self) -> None:
+        status = apk_check.main([
+            "--release-root", "release", "--apk", "apk",
+            "--stage-root", "stage", "--gradle-file", "build.gradle.kts",
+            "--aapt", "aapt",
+        ])
+        self.assertEqual(status, 1)
+
+    def test_failure_exit_code_and_report_file(self) -> None:
+        apk = self.apk()
+        report = self.root / "report.json"
+        with mock.patch.object(apk_check, "decode_apk_resources",
+                               return_value=apk_check.parse_decoded_string_resources(
+                                   self.aapt_text)):
+            status = apk_check.main([
+                "--release-root", str(self.release), "--apk", str(apk),
+                "--stage-root", str(self.stage), "--gradle-file", str(self.gradle),
+                "--aapt", str(self.aapt), "--report", str(report),
+            ])
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["apk"]["name"],
+                         apk.name)
+
+    def test_missing_apk_returns_failure(self) -> None:
+        with mock.patch.object(apk_check, "decode_apk_resources",
+                               return_value=apk_check.parse_decoded_string_resources(
+                                   self.aapt_text)):
+            status = apk_check.main([
+                "--release-root", str(self.release),
+                "--apk", str(self.release / "absent.apk"),
+                "--stage-root", str(self.stage), "--gradle-file", str(self.gradle),
+                "--aapt", str(self.aapt),
+            ])
+        self.assertEqual(status, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
