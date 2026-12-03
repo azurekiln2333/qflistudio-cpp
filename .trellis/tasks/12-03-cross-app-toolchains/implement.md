@@ -17,15 +17,15 @@
 
 | Owner | Exclusive write responsibility after assignment |
 |---|---|
-| p2 | New Android native action driver and its private source helpers |
+| p2 | Android request utility; concrete hosted request failures only |
 | p3 | New driver contract/process tests; no driver or workflow edits |
-| p4 | Independent `android/toolchain-extension/` source project |
+| p4 | APK verifier and focused synthetic tests; standalone Gradle slice complete |
 | p5 | Hosted link-time ELF evidence collector and research receipt |
-| p6 | Android event writer; OHOS adapter after approved Core handoff |
+| p6 | Android action driver and private helpers; event writer complete |
 | p7 | Release record/writer handoff review; later isolated receipt helpers |
-| p8 | Canonical capability semantic review and cross-platform evidence |
+| p8 | Bounded staging archive-read correction and focused tests |
 | p9 | Focused hosted workflow integration after source interfaces stabilize |
-| coordinator | Staging helper/tests, task/specs, API decisions, Git/PR/CI and pins |
+| coordinator | Task/specs, API decisions, ownership, Git/PR/CI and pins |
 
 Workers do not stage, commit, push or run local checks. Independent reviews use
 source and Git metadata. Only hosted runs execute parsers, tests and builds.

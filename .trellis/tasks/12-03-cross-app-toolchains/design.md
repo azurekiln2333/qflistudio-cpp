@@ -17,6 +17,17 @@ main. Relative headers remain available from the private snapshot. Run invokes u
 inside a supervised child, preserving the inherited process group. Existing
 `android-executor.c` and the app bridge retain their current behavior.
 
+The cross-app driver forks its own run child and reuses the executor's
+`dlopen(RTLD_NOW | RTLD_LOCAL)` and exported `main` loading semantics. It does
+not invoke the legacy executor's `initialize`, which calls `setpgid(0, 0)`.
+Frozen Next amendment 3 section 9 explicitly requires reuse of the loading
+logic without that old process-group setup. The driver child inherits Next's
+group, receives the validated program arguments and finite stdin, and remains
+subject to parent-death handling, reap and stream drain. This replaces the
+earlier coordinator instruction to invoke the installed legacy executor; it
+changes no wire field or capability and preserves the product executor.
+Hosted tests must prove group inheritance and no user execution during compile.
+
 Request parsing, output capture, Unicode replacement, checksums and confinement
 need bounded reusable helpers. Choose existing repository code when suitable;
 record any new parser/library source and license. Tests address the public
