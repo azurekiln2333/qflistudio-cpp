@@ -7,11 +7,14 @@ The original checkout retains only user-owned untracked `icon/`.
 
 ## Normative contract
 
-Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 1 commit
-`a22773e89f6a04bfcb3006342c10da84fd1217cb`, under
+Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 2 commit
+`9e74ae678acf87573700161c38bc83e4aa09334f`, under
 `.trellis/tasks/12-02-cross-app-toolchains/`: `design.md`, `implement.md`,
 `research/capability-matrix.md` and the five `release-gate/next-gate-*` files.
-This supersedes changed boundaries of freeze `8be1e976`. Examples are synthetic.
+Amendment 2 supersedes amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`
+only for Android parser and private project snapshot boundaries. Amendment 1's
+OHOS, capability, runtime and release-record rules remain in force. Examples
+are synthetic. See `research/amendment2-receipt.md` for the exact read receipt.
 The contract commit is not a green Core, Next harness or verifier implementation.
 Report conflicts to w6D:p1 before changing any schema.
 
@@ -20,6 +23,7 @@ Report conflicts to w6D:p1 before changing any schema.
 1. Build an actual Android PIE `libqfli_toolchain.so` for arm64-v8a and x86_64.
    Accept exactly `--qfli-request <request.json>` and implement bounded compile
    and run actions with typed outputs, finite input and truthful terminal status.
+   Initial inputs are source-only; prior-artifact input mapping is not advertised.
    Preserve the current app executor; the new driver inherits Next supervision.
 2. Reuse the same pinned Clang, LLD, C++ runtime and data payload as the app.
    Do not rebuild LLVM in the extension APK job or rename an FFI library.
