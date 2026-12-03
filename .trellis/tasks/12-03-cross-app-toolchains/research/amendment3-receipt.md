@@ -27,10 +27,11 @@ The coordinator read these exact Next Git objects on December 3, 2026:
    accepted, with bad_request. Protocol, session and lease strings still
    require valid correlation before acceptance. Capability strings forbid NUL.
 
-p2 owns request parsing and the future source action driver. p3 owns hosted
-request/event fixtures. p6 owns event serialization. p8 owns capability source
-review, and p9 owns explicit hosted workflow integration. These assignments
-preserve the reviewed source-only, single-entry, empty-options action scope.
+The initial assignments were p2 request parsing, p3 request/event fixtures,
+p6 event serialization, p8 capability review and p9 workflow integration.
+Current ownership and subsequent explicit transfers are recorded in
+`implement.md`. They preserve the reviewed source-only, single-entry,
+empty-options action scope.
 
 Snapshot, lease value bounds, OHOS and release records remain unchanged.
 Core S3 and Next UID harness/uploader/verifier green implementation pins are

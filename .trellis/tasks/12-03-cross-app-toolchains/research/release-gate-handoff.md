@@ -1,12 +1,12 @@
 # Release-gate handoff — C++ cross-app toolchain
 
-Status: **amendment 2 contract adopted; producer and Next gate implementation pins and hosted acceptance are pending.** This note records the C++ handoff boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
+Status: **amendment 3 contract adopted; producer and Next gate implementation pins and hosted acceptance are pending.** This note records the C++ handoff boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
 
 ## Normative inputs and current evidence
 
-- Current immutable contract: `azurekiln2333/qflistudio-next` commit `9e74ae678acf87573700161c38bc83e4aa09334f`, with verified `design.md` blob `e791debc8f9518009ba3b412461cce8ca1244cae`. Amendment 2 clarifies Android request parsing and Next-owned project snapshot leases.
-- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendment 2 leaves those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 2 (`9e74ae...`) as the current `contractSha` value in producer and subsequent records.
-- Amendment 1's §13.1–13.3, `implement.md` S6/A28/A33/A34/A36 and release-gate draft §§2–9 define the producer, Next gate, record and attestation requirements. Amendment 2 does not supply a green Core implementation, Next harness, reusable gate, or release verifier.
+- Current immutable contract: `azurekiln2333/qflistudio-next` commit `2ceb001003b4185b01544242116bb7fb0d07e1e4`, with verified `design.md` blob `8117175f49c174d190b340e29d4851a4bc8dba34`. Amendment 3 adds canonical capability bytes, queryModes, compiled-ABI equality and post-accept semantic NUL rejection. Amendment 2's private snapshot rules remain in force.
+- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendments 2 and 3 leave those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 3 (`2ceb001...`) as the current `contractSha` value in producer and subsequent records.
+- Amendment 1's §13.1–13.3, `implement.md` S6/A28/A33/A34/A36 and release-gate draft §§2–9 define the producer, Next gate, record and attestation requirements. No contract amendment supplies a green Core implementation, Next harness, reusable gate, or release verifier.
 - Contract source provenance: release research snapshot commit `21805d9fdb77d5c4eabfe4e928a6cbb41c768399`; it is not the current contract pin. The amendment 1 release-record shapes are an adopted contract, not hosted acceptance.
 - C++ task base: `c76e77028219d4eda1c757cd6d04d8b82c6047bc`. Accepted application rollout evidence (`46933817230`, attempt 1, success) and earlier rollout evidence are not toolchain candidate/gate evidence.
 - Current feature branch `feat/cross-app-toolchains` has no implementation receipt or `toolchain_candidate`, `toolchain_gate`, or `toolchain_promote` workflow jobs. Its `.github/workflows/app-installers.yml` retains the existing application/native jobs. This is source inspection only; no workflow was run.
@@ -74,8 +74,8 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 
 | Pin or identity | Required source and acceptance rule |
 |---|---|
-| `contractSha` | Exactly `9e74ae678acf87573700161c38bc83e4aa09334f`, the current amendment 2 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; do not use that predecessor as the current contract SHA. |
-| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files. Amendment 2 leaves the shapes unchanged; no schema or record fields are inferred from its request/project-snapshot clarifications. |
+| `contractSha` | Exactly `2ceb001003b4185b01544242116bb7fb0d07e1e4`, the current amendment 3 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; do not use that predecessor as the current contract SHA. |
+| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files. Amendments 2 and 3 leave the shapes unchanged; no schema or record fields are inferred from their parser, snapshot or capability clarifications. |
 | `coreSha` | Reviewed full SHA of the merged green Core codec/catalog/shared receiver implementation. The C++ task receipt says this handoff was not delivered; no value may be invented. |
 | `nextSha` | Reviewed full SHA of the accepted Next reusable gate/harness implementation. It must be the exact reusable workflow reference and Next checkout revision. The amendment SHA is not automatically this implementation pin. |
 | Producer `sourceSha` | Actual immutable active workflow SHA. Gate requires it to equal the producer run head SHA and reviewed caller workflow source. |
@@ -90,7 +90,7 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 
 Before eligibility, hosted validation must cover closed schema plus semantic/canonicalization rules; direct-output/source-substitution and cross-attempt negatives; API/artifact/member truth; signer/caller/run-attempt identity including rerun negatives; generated plan and transitive test-source closure; candidate/test payload equality; actual API29 and 16 KiB Next-UID probes; failed/skipped/missing cases; and promotion original-member equality. If the pinned verifier cannot expose authenticated required claims, fail closed and resolve that verifier-profile blocker; do not downgrade to predicate-only or self-reported checks.
 
-## p9 boundary review result
+## Historical amendment 2 boundary review
 
 I read amendment 1's immutable record/graph, probe, attestation and promotion requirements alongside the amendment 2 exact design diff (commit `9e74ae678acf87573700161c38bc83e4aa09334f`, blob `e791debc8f9518009ba3b412461cce8ca1244cae`) and the C++ task boundary/current workflow. Amendment 2 clarifies request parsing and Next-owned project snapshot leases and leaves the adopted release-record shapes unchanged. The boundary assigns Next UID proof to the Next-owned API29/16 KiB gate and requires actual post-upload IDs in later receipts. Current C++ workflow contains no candidate/gate/promotion jobs, so this confirms no current p9 implementation or hosted acceptance. It does not establish that a CI run has passed.
 
