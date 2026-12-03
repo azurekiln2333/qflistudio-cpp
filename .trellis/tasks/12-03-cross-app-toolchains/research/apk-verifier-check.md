@@ -34,7 +34,11 @@ CLI: `check_android_extension_apk.py --release-root --apk --stage-root
    or split-type declarations, `hasCode=false`, `extractNativeLibs=true`, zero
    component/permission `*` elements, and exactly the seven
    `com.azurekiln.qfli.toolchain.*` meta-data keys, each a `@string/` reference
-   bound to its own resource id. `verify_string_resources` requires the manifest
+   bound to its own resource id. The external contract keys are the frozen
+   camelCase set, so `assetsVersion` is required and the owner-local
+   `assets_version` spelling is rejected; `MANIFEST_KEY_FOR_RESOURCE` states the
+   one mapping to `qfli_toolchain_assets_version` instead of deriving both sides
+   from a single list. `verify_string_resources` requires the manifest
    reference for `protocol` to equal the id `aapt` reports for
    `qfli_toolchain_protocol`, and likewise for the other six keys, then rejects
    two keys aliasing one id. Seven unrelated, correct strings therefore cannot
@@ -48,7 +52,9 @@ CLI: `check_android_extension_apk.py --release-root --apk --stage-root
    before the declaration search, so a value such as `"qfli-toolchain/1"` is
    never read as a `type/name` declaration, and a non-string declaration ends
    the previous block instead of donating its literal to it. The declared id is
-   retained for the binding above. All seven values must equal the staged
+   retained for the binding above. The staged JSON key and resource name keep
+   the owner-local `assets_version` spelling; only the manifest meta-data key is
+   the external `assetsVersion`. All seven values must equal the staged
    metadata, equal each other across configurations, and `actions`/`commands`
    must parse as a JSON array/object with `protocol` and `manifest` pointers
    fixed.
@@ -99,6 +105,16 @@ Coverage added for the three review blockers:
   APK asset rejected, stray staged asset outside the payload root rejected.
 - `DeclaredSizeTest` — oversize declared manifest and declared asset rejected
   before reading, caller limit enforced, directory entry rejected.
+
+Coverage added for the contract-key correction:
+
+- `test_contract_assets_key_is_camel_case` — the fixture builder emits the
+  literal UTF-16 name `com.azurekiln.qfli.toolchain.assetsVersion`, and the
+  checker reports `assetsVersion` as a contract key with no `assets_version`
+  among the external names.
+- `test_snake_case_assets_key_is_rejected` — a manifest whose only deviation is
+  `assets_version` fails with `not a contract key`, even though the staged
+  resource and JSON keep that spelling.
 
 ## Explicit limits
 

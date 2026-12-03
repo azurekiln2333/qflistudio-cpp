@@ -36,6 +36,19 @@ METADATA = {
     "manifest": "qfli-toolchain/manifest.json",
 }
 META_PREFIX = "com.azurekiln.qfli.toolchain."
+# The external contract spelling is stated literally here, not derived from
+# the checker, so a verifier that accepts the owner-local snake_case adapter
+# key instead of the frozen camelCase contract key fails this module.
+EXTERNAL_ASSETS_KEY = "assetsVersion"
+CONTRACT_METADATA_NAMES = (
+    "protocol",
+    "language",
+    "version",
+    "actions",
+    "commands",
+    EXTERNAL_ASSETS_KEY,
+    "manifest",
+)
 
 
 def android_escape(value: str) -> str:
@@ -134,7 +147,7 @@ def build_manifest(
     manifest_attributes: tuple[tuple[str, str], ...] = (),
     application_children: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (),
     manifest_children: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (),
-    metadata_keys: tuple[str, ...] = apk_check.RESOURCE_KEYS,
+    metadata_keys: tuple[str, ...] = CONTRACT_METADATA_NAMES,
     metadata_ids: dict | None = None,
     omit: tuple[str, ...] = (),
     metadata_value_as_string: bool = False,
@@ -187,14 +200,14 @@ def build_manifest(
         return (_element_start(index[name], encoded) + _element_end(index[name]))
 
     meta_chunks = b""
-    for key in metadata_keys:
+    for metadata_index, key in enumerate(metadata_keys):
         if key in omit:
             continue
         entry_name = f"{META_PREFIX}{key}"
         if metadata_value_as_string:
             value_attribute = attribute("value", "literal", 0xFFFFFFFF)
         else:
-            resource_id = (metadata_ids or {}).get(key, resource_id_for(key))
+            resource_id = (metadata_ids or {}).get(key, 0x7F010000 + metadata_index)
             value_attribute = (0xFFFFFFFF, index["value"], 0xFFFFFFFF,
                                apk_check.TYPE_REFERENCE, resource_id)
         meta_chunks += _element_start(index["meta-data"], [
@@ -273,10 +286,15 @@ def native_bytes(abi: str, kind: str) -> bytes:
             + abi.encode("ascii") + b"\x00" + kind.encode("ascii") + b"\x00" * 32)
 
 
+def resource_name_for(key: str) -> str:
+    """Return the staged resource name for one manifest contract key."""
+    return "qfli_toolchain_" + ("assets_version" if key == EXTERNAL_ASSETS_KEY
+                                 else key)
+
+
 def resource_id_for(key: str) -> int:
-    """Return the synthetic resource id used for one metadata key."""
-    index = [name for name in apk_check.RESOURCE_KEYS].index(key)
-    return 0x7F010000 + index
+    """Return the synthetic resource id used for one manifest contract key."""
+    return 0x7F010000 + CONTRACT_METADATA_NAMES.index(key)
 
 
 def write_stage(root: Path, *, extra_native: dict | None = None,
@@ -402,14 +420,17 @@ def aapt_dump(metadata: dict | None = None, *, drop: tuple[str, ...] = (),
     """Render the subset of aapt dump resources this checker consumes."""
     values = METADATA if metadata is None else metadata
     values = {**values, **(override or {})}
-    ids = {**{key: resource_id_for(key) for key in apk_check.RESOURCE_KEYS},
+    ids = {**{key: resource_id_for(key) for key in CONTRACT_METADATA_NAMES},
            **(ids or {})}
     lines = ["Package Resources:",
-             f"type 0 configCount=1 entryCount={len(apk_check.RESOURCE_KEYS)}", ""]
+             f"type 0 configCount=1 entryCount={len(CONTRACT_METADATA_NAMES)}", ""]
     for key, name in apk_check.STRING_RESOURCES:
         if key in drop or name in drop:
             continue
-        identifier = ids[key]
+        # The dump is keyed by the external contract name, so the owner-local
+        # adapter is applied on this side too.
+        external = apk_check.MANIFEST_KEY_FOR_RESOURCE[key]
+        identifier = ids[external]
         lines.append(f"    spec resource 0x{identifier:08x}"
                      f" {apk_check.PACKAGE_NAME}:string/{name}: flags=0x00000000")
         lines.append(f"    resource 0x{identifier:08x}"
@@ -630,9 +651,25 @@ class ManifestFailureTest(CheckerTestCase):
             self.run_check(self.apk(manifest=build_manifest(omit=("commands",))))
 
     def test_extra_meta_data_key_is_rejected(self) -> None:
-        with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data keys differ"):
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "not a contract key"):
             self.run_check(self.apk(manifest=build_manifest(
-                metadata_keys=(*apk_check.RESOURCE_KEYS, "extra"))))
+                metadata_keys=(*CONTRACT_METADATA_NAMES, "extra"))))
+
+    def test_snake_case_assets_key_is_rejected(self) -> None:
+        """The external contract key is camelCase ``assetsVersion`` only."""
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "not a contract key"):
+            self.run_check(self.apk(manifest=build_manifest(
+                metadata_keys=tuple("assets_version" if key == EXTERNAL_ASSETS_KEY
+                                    else key for key in CONTRACT_METADATA_NAMES))))
+
+    def test_contract_assets_key_is_camel_case(self) -> None:
+        """The external name is asserted literally, not read from a shared list."""
+        literal = "com.azurekiln.qfli.toolchain.assetsVersion".encode("utf-16-le")
+        self.assertIn(literal, build_manifest())
+        self.assertIn("assetsVersion", apk_check.MANIFEST_METADATA_KEYS)
+        self.assertNotIn("assets_version", apk_check.MANIFEST_METADATA_KEYS)
+        self.assertEqual(apk_check.MANIFEST_KEY_FOR_RESOURCE["assets_version"],
+                         "assetsVersion")
 
     def test_meta_data_must_reference_a_compiled_resource(self) -> None:
         with self.assertRaisesRegex(apk_check.ApkCheckError,
@@ -787,7 +824,7 @@ class SwappedResourceTest(CheckerTestCase):
     def test_all_seven_strings_present_does_not_excuse_a_swap(self) -> None:
         # All seven staged strings and all seven compiled resources stay intact;
         # only the meta-data reference for ``version`` is pointed elsewhere.
-        swapped = {"version": resource_id_for("assets_version")}
+        swapped = {"version": resource_id_for(EXTERNAL_ASSETS_KEY)}
         with self.assertRaisesRegex(apk_check.ApkCheckError,
                                     "but qfli_toolchain_version is"):
             self.run_check(self.apk(manifest=build_manifest(metadata_ids=swapped)))

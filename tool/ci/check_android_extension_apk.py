@@ -8,6 +8,8 @@ This check owns package truth for the pure Android extension only:
 * no component, permission or instrumentation entry;
 * ``hasCode=false`` and ``extractNativeLibs=true`` in the merged manifest;
 * every ``meta-data`` reference bound to its own string resource id and value;
+* the seven contract meta-data keys, including camelCase ``assetsVersion``,
+  mapped to the owner-local ``qfli_toolchain_assets_version`` resource;
 * all seven compiled string resources equal the staged metadata values;
 * both ABI native inventories, raw member bytes and hashes;
 * every staged ``assets/qfli-toolchain`` member matched by size and SHA-256;
@@ -46,6 +48,8 @@ PROTOCOL = "qfli-toolchain/1"
 MANIFEST_ASSET = "qfli-toolchain/manifest.json"
 CAPABILITIES_ASSET = "qfli-toolchain/capabilities.json"
 METADATA_RESOURCE = "res/values/qfli_toolchain_metadata.xml"
+META_PREFIX = "com.azurekiln.qfli.toolchain."
+# Resources written by the owner-local staging adapter.
 STRING_RESOURCES = (
     ("protocol", "qfli_toolchain_protocol"),
     ("language", "qfli_toolchain_language"),
@@ -56,7 +60,30 @@ STRING_RESOURCES = (
     ("manifest", "qfli_toolchain_manifest"),
 )
 RESOURCE_NAMES = tuple(name for _, name in STRING_RESOURCES)
-RESOURCE_KEYS = tuple(key for key, _ in STRING_RESOURCES)
+# External contract keys, as frozen by the cross-toolchain design: the merged
+# manifest meta-data names use camelCase ``assetsVersion``.  The staged JSON
+# and resource names keep the owner-local ``assets_version`` spelling, so the
+# mapping between the two is stated here instead of derived from one list.
+MANIFEST_METADATA_KEYS = (
+    "protocol",
+    "language",
+    "version",
+    "actions",
+    "commands",
+    "assetsVersion",
+    "manifest",
+)
+MANIFEST_KEY_FOR_RESOURCE = {
+    "protocol": "protocol",
+    "language": "language",
+    "version": "version",
+    "actions": "actions",
+    "commands": "commands",
+    "assets_version": "assetsVersion",
+    "manifest": "manifest",
+}
+RESOURCE_KEY_FOR_MANIFEST = {external: key
+                             for key, external in MANIFEST_KEY_FOR_RESOURCE.items()}
 FORMAT_VERSION = re.compile(r"[0-9][A-Za-z0-9._-]{0,63}")
 FORMAT_SHA256 = re.compile(r"[0-9a-f]{64}")
 FORMAT_NATIVE_FILE = re.compile(r"lib[A-Za-z0-9_.+-]*\.so")
@@ -541,16 +568,19 @@ def verify_manifest(manifest_data: bytes) -> dict:
         if element.name != "meta-data":
             continue
         name = _require_string_attribute(element, "name")
-        require(name.startswith("com.azurekiln.qfli.toolchain."),
+        require(name.startswith(META_PREFIX),
                 f"unexpected meta-data name: {name}")
-        key = name[len("com.azurekiln.qfli.toolchain."):]
-        require(key not in meta, f"duplicate meta-data entry: {name}")
+        external = name[len(META_PREFIX):]
+        require(external in RESOURCE_KEY_FOR_MANIFEST,
+                f"meta-data key {external!r} is not a contract key; expected "
+                f"{sorted(MANIFEST_METADATA_KEYS)}")
+        require(external not in meta, f"duplicate meta-data entry: {name}")
         value = element.attribute("value")
         require(value is not None, f"meta-data {name} is missing a value")
         require(isinstance(value.value, tuple) and value.value[0] == "@",
                 f"meta-data {name} must reference a string resource, got {value.value!r}")
-        meta[key] = value.value[1]
-    require(sorted(meta) == sorted(RESOURCE_KEYS),
+        meta[external] = value.value[1]
+    require(sorted(meta) == sorted(MANIFEST_METADATA_KEYS),
             f"merged manifest meta-data keys differ: {sorted(meta)}")
 
     return {
@@ -699,20 +729,21 @@ def verify_string_resources(decoded: dict, metadata: dict,
     """Bind each manifest reference to its own resource name, id and value."""
     require(set(decoded) == set(RESOURCE_NAMES),
             f"compiled string resources differ: {sorted(decoded)}")
-    require(sorted(references) == sorted(RESOURCE_KEYS),
+    require(sorted(references) == sorted(MANIFEST_METADATA_KEYS),
             f"manifest references differ: {sorted(references)}")
     bound_ids: dict[int, str] = {}
     for key, name in STRING_RESOURCES:
+        external = MANIFEST_KEY_FOR_RESOURCE[key]
         record = decoded[name]
-        manifest_id = references[key]
+        manifest_id = references[external]
         require(manifest_id == record["id"],
                 "meta-data for "
-                f"{key} references 0x{manifest_id:08x}, but {name} is "
+                f"{external} references 0x{manifest_id:08x}, but {name} is "
                 f"0x{record['id']:08x}")
         bound = bound_ids.get(manifest_id)
         require(bound is None,
-                f"meta-data {key} aliases the resource bound to {bound}")
-        bound_ids[manifest_id] = key
+                f"meta-data {external} aliases the resource bound to {bound}")
+        bound_ids[manifest_id] = external
         expected = metadata[key]
         require(record["value"] == expected,
                 f"compiled resource {name} differs from staged metadata.{key}")
