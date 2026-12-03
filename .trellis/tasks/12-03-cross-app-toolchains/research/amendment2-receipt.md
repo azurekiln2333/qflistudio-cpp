@@ -39,8 +39,13 @@ The user also approved initial `inputs: ["source"]` while prior-artifact input
 mapping remains unresolved. Compile produces a reusable artifact without
 execution; source run compiles then executes. Android output uses existing
 `native-shared-object` type/runMode with the selected ABI. No new wire key is
-introduced. Initial action-specific options stay absent or empty until a
-reviewed CPP source-selection schema is supplied.
+introduced. The contract owner explicitly accepted initial single-entry
+compile/run: `entry` is the sole translation unit, with snapshot-relative
+headers. Options are absent or an empty object; reject nonempty/unknown CPP
+options with correlated `bad_request`. Program `argv` never carries a source
+list, and no environment source-list channel is introduced. Multi-translation-
+unit and prior-artifact dispatch wait for a reviewed shared interface and are
+not part of the initial advertised action boundary.
 
 The implementation target for run stdin is the existing
 `request-preferred-project-input-file-fallback` policy: true forwards exact

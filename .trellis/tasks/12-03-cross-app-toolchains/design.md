@@ -11,8 +11,9 @@ driver validates the one owned bounded request and its closed lease, emits
 failures emit no stdout, a fixed bounded stderr diagnostic and exit 2. All
 admitted runs use one serialized JSONL writer and one terminal matching exit.
 The driver resolves installed sibling binaries, verified leased assets and
-canonical project/output roots. Compile C17/C++20 units separately and link
-read-only shared output; compile never calls user main. Run invokes user main
+canonical project/output roots. Initial source actions compile only the selected
+entry as C17 or C++20 and link read-only shared output; compile never calls user
+main. Relative headers remain available from the private snapshot. Run invokes user main
 inside a supervised child, preserving the inherited process group. Existing
 `android-executor.c` and the app bridge retain their current behavior.
 
