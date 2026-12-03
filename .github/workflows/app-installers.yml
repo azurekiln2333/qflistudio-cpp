@@ -179,7 +179,7 @@ jobs:
         run: python3 -I -m unittest discover -s tool/ci -p 'test_*.py'
 
   toolchain-source-checks:
-    name: Android toolchain utility source checks
+    name: Android toolchain driver and utility checks
     needs: [ci-tests, actionlint]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -201,6 +201,10 @@ jobs:
         run: bash tool/ci/run_android_toolchain_source_checks.sh
       - name: Run the explicit driver utility suite
         run: python3 -I -B tool/ci/test_android_toolchain_driver.py -v
+      - name: Build and inspect the host and Android drivers
+        run: bash tool/ci/run_android_toolchain_driver_checks.sh
+      - name: Run the explicit public driver process suite
+        run: python3 -I -B tool/ci/test_android_toolchain_driver_process.py -v
 
   toolchain-link-evidence:
     name: Android toolchain link-input evidence
