@@ -61,6 +61,9 @@ PAGE_SIZE = 16 * 1024
 ANDROID_INTERPRETER = "/system/bin/linker64"
 SYSTEM_NEEDED = frozenset(("libc.so", "libm.so", "libdl.so", "liblog.so"))
 ALLOWED_NEEDED = SYSTEM_NEEDED | {"libc++_shared.so"}
+MAX_ASSET_BYTES = 2147483648
+MAX_ASSET_FILES = 100000
+ZIP_READ_CHUNK_BYTES = 64 * 1024
 PIE_ROLES = frozenset(("driver", "command", "cli", "compiler", "linker", "executor"))
 SHARED_ROLES = frozenset(("runtime", "shared", "dependency"))
 ELF_MAGIC = b"\x7fELF"
@@ -682,27 +685,116 @@ def _read_json(path: Path, label: str) -> dict[str, Any]:
     return value
 
 
+def _read_bounded_file(path: Path, max_bytes: int, label: str) -> bytes:
+    _require(isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and
+             0 <= max_bytes <= MAX_ASSET_BYTES,
+             f"{label}: read limit is outside the asset data limit")
+    _require(path.stat().st_size <= max_bytes,
+             f"{label}: source exceeds its declared size")
+    chunks = bytearray()
+    with path.open("rb") as stream:
+        while True:
+            remaining = max_bytes - len(chunks)
+            chunk = stream.read(min(ZIP_READ_CHUNK_BYTES, remaining + 1))
+            if not chunk:
+                break
+            _require(len(chunk) <= remaining,
+                     f"{label}: source exceeds its read limit")
+            chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def _read_zip_member_bounded(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    remaining_budget: int,
+    label: str,
+    *,
+    retain: bool,
+    member_limit: int | None = None,
+) -> tuple[int, bytes, bytes | None]:
+    declared_size = info.file_size
+    _require(isinstance(declared_size, int) and not isinstance(declared_size, bool) and
+             declared_size >= 0,
+             f"{label}: invalid declared archive member size")
+    _require(isinstance(remaining_budget, int) and not isinstance(remaining_budget, bool) and
+             0 <= remaining_budget <= MAX_ASSET_BYTES,
+             f"{label}: remaining archive data limit is invalid")
+    _require(declared_size <= remaining_budget,
+             f"{label}: declared archive expansion exceeds the data limit")
+    if member_limit is not None:
+        _require(isinstance(member_limit, int) and not isinstance(member_limit, bool) and
+                 0 <= member_limit <= MAX_ASSET_BYTES,
+                 f"{label}: member read limit is invalid")
+        _require(declared_size <= member_limit,
+                 f"{label}: declared archive member exceeds its expected asset size")
+    prefix = bytearray()
+    chunks: list[bytes] | None = [] if retain else None
+    actual_size = 0
+    with archive.open(info, "r") as stream:
+        while True:
+            # Read at most one byte beyond the tightest remaining limit so a
+            # stream that outgrows ZIP metadata fails closed without expanding
+            # the full untrusted member.
+            limits = [declared_size - actual_size,
+                      remaining_budget - actual_size]
+            if member_limit is not None:
+                limits.append(member_limit - actual_size)
+            requested = min(ZIP_READ_CHUNK_BYTES, min(limits) + 1)
+            chunk = stream.read(requested)
+            if not chunk:
+                break
+            _require(len(chunk) <= declared_size - actual_size,
+                     f"{label}: actual archive expansion exceeds its declared size")
+            _require(len(chunk) <= remaining_budget - actual_size,
+                     f"{label}: actual archive expansion exceeds the data limit")
+            if member_limit is not None:
+                _require(len(chunk) <= member_limit - actual_size,
+                         f"{label}: actual archive expansion exceeds its expected asset size")
+            if len(prefix) < len(ELF_MAGIC):
+                prefix.extend(chunk[:len(ELF_MAGIC) - len(prefix)])
+            if chunks is not None:
+                chunks.append(chunk)
+            actual_size += len(chunk)
+    _require(actual_size == declared_size,
+             f"{label}: actual archive member size differs from its declaration")
+    return actual_size, bytes(prefix), b"".join(chunks) if chunks is not None else None
+
+
 def _read_asset_source(row: Mapping[str, Any], label: str) -> bytes:
     source = row.get("source")
     _require(isinstance(source, Mapping), f"{label}.source is required")
     source_kind = source.get("kind", source.get("type"))
     _require(source_kind in ("file", "archive"),
              f"{label}.source.kind must be file or archive")
+    expected_size = row.get("size")
+    _require(isinstance(expected_size, int) and not isinstance(expected_size, bool) and
+             0 <= expected_size <= MAX_ASSET_BYTES,
+             f"{label}.size is outside the data limit")
     root = _absolute_directory(source.get("root"), f"{label}.source.root")
     source_path = _source_path(root, source.get("path"), f"{label}.source.path")
     if source_kind == "file":
-        data = source_path.read_bytes()
+        data = _read_bounded_file(source_path, expected_size, label)
         _require(not data.startswith(ELF_MAGIC),
                  "ELF data payload rejected; sysroot/link-time stubs cannot be staged under assets/qfli-toolchain/data")
         return data
     entry_value = source.get("entry")
     entry_name = None if entry_value is None else _relative_path(
         entry_value, f"{label}.source.entry")
+    _require(source_path.stat().st_size <= MAX_ASSET_BYTES,
+             f"{label}: source archive exceeds the data limit")
+    if entry_name is None:
+        _require(source_path.stat().st_size <= expected_size,
+                 f"{label}: source archive exceeds its declared size")
     try:
         with zipfile.ZipFile(source_path) as archive:
             infos = archive.infolist()
+            _require(len(infos) <= MAX_ASSET_FILES,
+                     f"{label}: archive entry count exceeds the asset file limit")
             names: set[str] = set()
-            selected = None
+            normalized_infos: list[tuple[str, zipfile.ZipInfo]] = []
+            selected_found = entry_name is None
+            declared_total = 0
             for info in infos:
                 raw_name = info.filename
                 normalized = _relative_path(raw_name.rstrip("/"), f"{label}: archive member")
@@ -714,13 +806,37 @@ def _read_asset_source(row: Mapping[str, Any], label: str) -> bytes:
                 mode = (info.external_attr >> 16) & 0o170000
                 _require(mode in (0, 0o100000),
                          f"{label}: archive member is not a regular file: {normalized}")
-                contents = archive.read(info)
-                _require(not contents.startswith(ELF_MAGIC),
-                         "ELF data payload rejected; sysroot/link-time stubs cannot be staged under assets/qfli-toolchain/data")
+                member_size = info.file_size
+                _require(isinstance(member_size, int) and not isinstance(member_size, bool) and
+                         member_size >= 0,
+                         f"{label}: invalid declared archive member size")
+                remaining_declared = MAX_ASSET_BYTES - declared_total
+                _require(member_size <= remaining_declared,
+                         f"{label}: declared archive expansion exceeds the data limit")
+                declared_total += member_size
+                normalized_infos.append((normalized, info))
                 if entry_name is not None and normalized == entry_name:
+                    _require(member_size <= expected_size,
+                             f"{label}: declared archive member exceeds its expected asset size")
+                    selected_found = True
+            _require(selected_found,
+                     f"{label}: archive member is missing: {entry_name}")
+            actual_total = 0
+            selected: bytes | None = None
+            for normalized, info in normalized_infos:
+                remaining_actual = MAX_ASSET_BYTES - actual_total
+                actual_size, prefix, contents = _read_zip_member_bounded(
+                    archive, info, remaining_actual, f"{label}: {normalized}",
+                    retain=normalized == entry_name,
+                    member_limit=expected_size if normalized == entry_name else None,
+                )
+                actual_total += actual_size
+                _require(not prefix.startswith(ELF_MAGIC),
+                         "ELF data payload rejected; sysroot/link-time stubs cannot be staged under assets/qfli-toolchain/data")
+                if normalized == entry_name:
                     selected = contents
             if entry_name is None:
-                return source_path.read_bytes()
+                return _read_bounded_file(source_path, expected_size, label)
             _require(selected is not None, f"{label}: archive member is missing: {entry_name}")
             return selected
     except zipfile.BadZipFile as error:
@@ -1020,7 +1136,7 @@ def stage_android_extension(
         size = row.get("size")
         digest = _require_hash(row.get("sha256"), f"{label}.sha256")
         _require(isinstance(size, int) and not isinstance(size, bool) and
-                 0 <= size <= 2147483648, f"{label}.size is outside the data limit")
+                 0 <= size <= MAX_ASSET_BYTES, f"{label}.size is outside the data limit")
         _require(len(data) == size and _sha256_bytes(data) == digest,
                  f"{label}: raw member size or SHA-256 mismatch")
         return data

@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -471,6 +472,103 @@ class StagingOutputTest(unittest.TestCase):
 
 
 class DataElfBoundaryTest(unittest.TestCase):
+    def _zip_info(self, name: str, size: int):
+        info = stage.zipfile.ZipInfo(name)
+        info.file_size = size
+        return info
+
+    def _assert_archive_preflight_rejects(
+        self,
+        infos,
+        *,
+        row_size: int,
+        entry: str,
+        message: str,
+        max_bytes: int = 8,
+        max_files: int = 100,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "source.zip"
+            archive_path.write_bytes(b"z")
+            fake_archive = mock.MagicMock()
+            fake_archive.__enter__.return_value = fake_archive
+            fake_archive.infolist.return_value = infos
+            row = {
+                "size": row_size,
+                "source": {"kind": "archive", "root": str(root),
+                           "path": archive_path.name, "entry": entry},
+            }
+            with mock.patch.object(stage, "MAX_ASSET_BYTES", max_bytes), \
+                    mock.patch.object(stage, "MAX_ASSET_FILES", max_files), \
+                    mock.patch.object(stage.zipfile, "ZipFile", return_value=fake_archive):
+                with self.assertRaisesRegex(stage.StageError, message):
+                    stage._read_asset_source(row, "hostile")
+            fake_archive.open.assert_not_called()
+
+    def test_declared_member_over_asset_limit_is_rejected_before_read(self):
+        self._assert_archive_preflight_rejects(
+            [self._zip_info("selected.bin", 9)], row_size=8,
+            entry="selected.bin", message="declared archive expansion exceeds the data limit",
+        )
+
+    def test_selected_member_over_row_size_is_rejected_before_read(self):
+        self._assert_archive_preflight_rejects(
+            [self._zip_info("selected.bin", 5)], row_size=4,
+            entry="selected.bin",
+            message="declared archive member exceeds its expected asset size",
+        )
+
+    def test_aggregate_member_size_is_rejected_before_read(self):
+        self._assert_archive_preflight_rejects(
+            [self._zip_info("selected.bin", 5), self._zip_info("other.bin", 4)],
+            row_size=5, entry="selected.bin",
+            message="declared archive expansion exceeds the data limit",
+        )
+
+    def test_archive_entry_count_is_rejected_before_read(self):
+        self._assert_archive_preflight_rejects(
+            [self._zip_info("one", 0), self._zip_info("two", 0),
+             self._zip_info("three", 0)],
+            row_size=0, entry="one", message="archive entry count exceeds the asset file limit",
+            max_files=2,
+        )
+
+    def test_actual_member_expansion_reads_only_one_byte_past_declared_size(self):
+        class ExpandingStream:
+            def __init__(self):
+                self.payload = b"x" * 100
+                self.offset = 0
+                self.requests = []
+                self.bytes_read = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def read(self, size=-1):
+                self.requests.append(size)
+                end = min(self.offset + size, len(self.payload))
+                chunk = self.payload[self.offset:end]
+                self.offset = end
+                self.bytes_read += len(chunk)
+                return chunk
+
+        stream = ExpandingStream()
+        archive = mock.MagicMock()
+        archive.open.return_value = stream
+        info = self._zip_info("selected.bin", 4)
+        with mock.patch.object(stage, "MAX_ASSET_BYTES", 8), \
+                mock.patch.object(stage, "ZIP_READ_CHUNK_BYTES", 3):
+            with self.assertRaisesRegex(
+                    stage.StageError, "actual archive expansion exceeds its declared size"):
+                stage._read_zip_member_bounded(
+                    archive, info, 8, "hostile member", retain=False)
+        self.assertEqual(stream.requests, [3, 2])
+        self.assertEqual(stream.bytes_read, 5)
+
     def test_archive_with_elf_member_is_rejected_as_asset_data(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
