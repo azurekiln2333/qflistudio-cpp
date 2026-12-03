@@ -7,15 +7,16 @@ The original checkout retains only user-owned untracked `icon/`.
 
 ## Normative contract
 
-Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 3 commit
-`2ceb001003b4185b01544242116bb7fb0d07e1e4`, under
+Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 4 commit
+`bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, under
 `.trellis/tasks/12-02-cross-app-toolchains/`: `design.md`, `implement.md`,
 `research/capability-matrix.md` and the five `release-gate/next-gate-*` files.
+Amendment 4 defines decoded opaque ASCII engine, archive and artifact IDs.
 Amendment 3 adds canonical string bytes, queryModes restrictions, compiled-ABI
 lease equality and post-accept semantic NUL rejection. Amendment 2's parser
 and private snapshot rules otherwise remain in force. OHOS, runtime and
 release-record rules are unchanged. Examples are synthetic. See
-`research/amendment3-receipt.md` for the exact read receipt.
+`research/amendment4-receipt.md` for the current exact read receipt.
 The contract commit is not a green Core, Next harness or verifier implementation.
 Report conflicts to w6D:p1 before changing any schema.
 

@@ -1,11 +1,11 @@
 # Release-gate handoff — C++ cross-app toolchain
 
-Status: **amendment 3 contract adopted; producer and Next gate implementation pins and hosted acceptance are pending.** This note records the C++ handoff boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
+Status: **amendment 4 contract adopted; producer and Next gate implementation pins and hosted acceptance are pending.** This note records the C++ handoff boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
 
 ## Normative inputs and current evidence
 
-- Current immutable contract: `azurekiln2333/qflistudio-next` commit `2ceb001003b4185b01544242116bb7fb0d07e1e4`, with verified `design.md` blob `8117175f49c174d190b340e29d4851a4bc8dba34`. Amendment 3 adds canonical capability bytes, queryModes, compiled-ABI equality and post-accept semantic NUL rejection. Amendment 2's private snapshot rules remain in force.
-- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendments 2 and 3 leave those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 3 (`2ceb001...`) as the current `contractSha` value in producer and subsequent records.
+- Current immutable contract: `azurekiln2333/qflistudio-next` commit `bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, with verified `design.md` blob `9ea3fe76c25afe3e007d338c06b15d4dd84892fc`. Amendment 4 adds opaque ASCII identifiers. Amendment 3 adds canonical capability bytes, queryModes, compiled-ABI equality and post-accept semantic NUL rejection. Amendment 2's private snapshot rules remain in force.
+- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendments 2 through 4 leave those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 4 (`bd9a9e5...`) as the current `contractSha` value in producer and subsequent records.
 - Amendment 1's §13.1–13.3, `implement.md` S6/A28/A33/A34/A36 and release-gate draft §§2–9 define the producer, Next gate, record and attestation requirements. No contract amendment supplies a green Core implementation, Next harness, reusable gate, or release verifier.
 - Contract source provenance: release research snapshot commit `21805d9fdb77d5c4eabfe4e928a6cbb41c768399`; it is not the current contract pin. The amendment 1 release-record shapes are an adopted contract, not hosted acceptance.
 - C++ task base: `c76e77028219d4eda1c757cd6d04d8b82c6047bc`. Accepted application rollout evidence (`46933817230`, attempt 1, success) and earlier rollout evidence are not toolchain candidate/gate evidence.
@@ -74,8 +74,8 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 
 | Pin or identity | Required source and acceptance rule |
 |---|---|
-| `contractSha` | Exactly `2ceb001003b4185b01544242116bb7fb0d07e1e4`, the current amendment 3 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; do not use that predecessor as the current contract SHA. |
-| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files. Amendments 2 and 3 leave the shapes unchanged; no schema or record fields are inferred from their parser, snapshot or capability clarifications. |
+| `contractSha` | Exactly `bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, the current amendment 4 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; do not use that predecessor as the current contract SHA. |
+| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files. Amendments 2 through 4 leave the shapes unchanged; no schema or record fields are inferred from their parser, snapshot or capability clarifications. |
 | `coreSha` | Reviewed full SHA of the merged green Core codec/catalog/shared receiver implementation. The C++ task receipt says this handoff was not delivered; no value may be invented. |
 | `nextSha` | Reviewed full SHA of the accepted Next reusable gate/harness implementation. It must be the exact reusable workflow reference and Next checkout revision. The amendment SHA is not automatically this implementation pin. |
 | Producer `sourceSha` | Actual immutable active workflow SHA. Gate requires it to equal the producer run head SHA and reviewed caller workflow source. |
