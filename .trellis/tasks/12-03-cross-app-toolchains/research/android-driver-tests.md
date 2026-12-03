@@ -90,7 +90,7 @@ and cannot turn the required hosted Linux check into skip-success.
 |---|---|
 | Baseline correlation | Owned valid request emits accepted seq=1 with exact sessionId/lease before any tool invocation, then exactly one terminal matching process exit. Capture invocation markers to distinguish accepted from authorization. |
 | Unsafe preaccept | Missing file, symlink file, FIFO/directory, wrong mode/ownership where independently testable, unreadable file, >65536 request bytes, malformed JSON, trailing value, invalid UTF-8, wrong protocol, invalid sessionId, missing/malformed lease: stdout is exactly empty, exit is 2, raw stderr is one fixed UTF-8 diagnostic <=4096 bytes including LF, and tools/output/project remain unchanged. Compare diagnostics across attacker values to detect reflection. |
-| Strict parser | Truncated string/object/escape; raw controls/NUL; overlong UTF-8, isolated continuation, UTF-8 surrogate encoding, >U+10FFFF; unpaired escaped surrogate; decoded NUL; duplicate literal and escaped-equivalent keys at envelope/lease depth; floats/exponents; leading-zero integer; trailing comma/comment; bounded excessive nesting/node/string growth. Each unparseable envelope follows preaccept rejection. Valid surrogate pairs and valid non-ASCII strings survive decoding. Integer accessors reject overflow/wrong types without coercion. |
+| Strict parser | Truncated string/object/escape; raw controls/NUL; overlong UTF-8, isolated continuation, UTF-8 surrogate encoding, >U+10FFFF; unpaired escaped surrogate; duplicate literal and escaped-equivalent keys at envelope/lease depth; leading-zero number; trailing comma/comment; bounded excessive nesting/node/string growth. Each syntax failure follows preaccept rejection. Valid surrogate pairs, non-ASCII strings, fractional/exponent number tokens and escaped NUL survive JSON parsing. Correlation fields reject decoded NUL before accepted. Semantic fields reject decoded NUL after accepted; timeout rejects fractional/exponent tokens and integer overflow after accepted without coercion. |
 | Closed envelope/lease | Unknown top-level key and unknown nested lease key reject before accepted. Lease must be exactly packageName/longVersionCode/abi/manifestSha256; test null/array/missing member, invalid package syntax, numeric instead of string version, empty/signed/nondecimal version, unsupported ABI, uppercase/63/65/nonhex hash. No OS snapshot or self-embedded manifest hash is invented. |
 | Canonical sessionId | Accept exactly 32 lowercase hex; reject 31/33 chars, uppercase, hyphenated UUID, whitespace, nonhex, escaped NUL, number/null. Invalid IDs never appear in stdout or reflected diagnostics. CSPRNG provenance is Next's producer test, not inferred from one accepted string. |
 | Trusted semantic errors | With trusted protocol/session/closed lease, unsupported action/language, bad path/options/timeout/argv and missing or nonboolean stdinPresent use accepted then correlated error, known code, nonzero exit, one terminal, no tool launch. Lock structural-vs-semantic required-field classification with p2 before assertions. |
@@ -126,58 +126,40 @@ real Clang/shared output/stdlib/assets, stdin/argv/output, supervisor tree clean
 signer/version lease rechecks, update/removal and PATH gate before nestedPath.
 No shell/run-as probe, host compiler run or fixture UID can satisfy them.
 
-## p2 handoff needed before implementation
+## Earlier driver handoff request
 
-Confirm ready driver/parser/events source list and host build flags, fixed
-preaccept diagnostic, minimum real assets layout/limit source, request semantic
-classification, compile/run entry/options and artifact mapping, and signal/FD
-ownership. Header availability alone is not dispatch readiness. p3 has sent the
-fixed sibling/process proposal directly to p2 and waits for that handoff.
+This was the earlier request for the production process-test handoff. The
+utility suite below uses the delivered request/events APIs and does not claim
+public driver process coverage, action dispatch, or process cleanup evidence.
 
-## Utility source review: test adjustments
+## Utility source review: historical defects fixed
 
-Read request/events `.h/.c` without execution. The public argv and sibling
-fixture layout do not change. The following source defects were sent directly
-to p2 and p1; native files remain p2-owned. References describe this review
-snapshot and may move when p2 fixes them.
+The earlier review found the defects below and sent them to p2 and p1. The
+current request/events sources contain the corresponding fixes. This list is
+historical context, not a report of current defects; source paths remain outside
+this test owner's write boundary.
 
-- `android-toolchain-request.c:194`: `length > decoded_string_bytes` rejects the
-  first nonempty key because the counter starts at zero. Baseline valid-request
-  admission must be the first positive fixture, not merely malformed tests.
-- `:302–306`: raw UTF-8 continuation bytes are copied before their leading byte.
-  Compare literal `é`/astral text with equivalent escaped Unicode, then assert
-  exact decoded argv/path bytes through the public process.
-- `:751–752`: obtaining a string and its output length in separate arguments to
-  `is_token` relies on unspecified C argument evaluation order. Separate those
-  reads; positive action/language tests must be compiler-independent.
-- `:713–864,899`: semantic path/options/timeout/stdin/argv validation currently
-  runs before correlation and failure destroys the document. Split trusted
-  envelope/lease admission from semantic results so correlated semantic errors
-  still produce accepted then error. Do not rewrite tests to bless preaccept
-  semantic rejection. Confirm missing/wrong-type semantic-field handling.
-- `:914–923`: opening a FIFO with blocking `O_RDONLY` can hang before fstat.
-  The unsafe-file fixture supplies no writer and requires bounded rejection.
-- `android-toolchain-events.c:144–162`: admission excludes the emitted LF from
-  frame/aggregate limits. Boundary tests count every wire byte including LF.
-- `:250–252`: raw `%s` interpolation of artifact paths does not JSON-escape
-  quotes, which canonical relative paths do not forbid. Use a quote-bearing
-  artifact path fixture after artifact semantics are fixed.
+- Request parsing admits valid nonempty keys and decodes literal and escaped
+  UTF-8 equivalently.
+- Token validation reads string length before checking the token.
+- Correlation and semantic validation are separate. Trusted semantic failures
+  follow `accepted` with one correlated error.
+- Owned-file traversal uses no-follow ancestor opens and a nonblocking final
+  open, so symlink ancestors and FIFOs reject without escaping or hanging.
+- Event budgets include the line-feed byte, and artifact fields use JSON
+  escaping.
 
-The writer has no per-stream incremental decoder or lock/retention/effective
-limit configuration. Confirm dispatch owns incremental replacement, Unicode-safe
-chunking, aggregate retention and one serialized writer before process tests.
-Do not pass split UTF-8 read buffers directly to its stateless replacement path.
-Bound/validate the known error code before writing into the fixed frame buffer.
-The source-only build review also found unused static `append_json_field` in
-`events.c:131`, which conflicts with the supplied `-Wall -Wextra -Werror` flags.
+The writer now implements per-stream incremental decoding, Unicode-safe
+chunking, bounded aggregate retention, a single serialized writer, and bounded
+error/artifact fields. The utility fixtures exercise those behaviors through
+the public API.
 
-The parser's aggregate decoded-string ceiling is currently 16384 bytes, shared
-with envelope keys/values. This cannot admit argv payload totaling the advertised
-16384-byte boundary once required envelope text is included. Keep a positive
-exact-argv-limit fixture and a +1 rejection fixture; parser resource ceilings
-must not silently shrink the approved effective public limit.
+The request parser's string ceiling and semantic argv limits are separate. The
+suite checks positive exact-limit and +1 rejection cases for argv count, item
+bytes, and aggregate bytes.
 
-Missing dispatch still blocks full driver-process tests and side-effect claims.
+The utility suite does not establish driver side-effect, compile/run, or process
+cleanup claims. Those remain separate production-driver acceptance evidence.
 
 ## Approved utility-first increment
 
@@ -188,12 +170,12 @@ admits a closed syntactically valid envelope with valid protocol/session/closed
 lease first. Missing/wrong-type action, language, paths, options, argv, timeout
 or stdinPresent is then a correlated semantic error.
 
-Add one static C utility harness that links the real request/events sources.
-Its test-only modes are confined to that harness, never the shipped driver.
-The first increment tests admission, parser/accessor bounds, owned-file rejection,
-Unicode equivalence, event seq/final/escaping and exact serialized budgets.
-It explicitly cannot prove driver fixed diagnostics, no backend side effects,
-compile/run behavior, incremental capture, process cleanup or Next UID.
+The static C utility harness links the real request/events sources. Its test-only
+modes stay confined to that harness, never the shipped driver. This increment
+tests admission, parser/accessor bounds, owned-file rejection, Unicode
+equivalence, event sequence/final/escaping and serialized budgets. It cannot
+prove driver fixed diagnostics, backend side effects, compile/run behavior,
+incremental capture, process cleanup or Next UID.
 
 The coordinator's Linux job must invoke explicitly from repository root:
 `python3 -I -B tool/ci/test_android_toolchain_driver.py -v`.
@@ -203,3 +185,49 @@ GitHub Actions, Linux, RUNNER_TEMP and an available C compiler plus all source
 files. Missing input/tool or compilation failure is a hard failure, not a skip.
 The harness uses only hosted scratch below RUNNER_TEMP and has bounded subprocess
 execution. No executable validation occurs during source authoring.
+
+## Utility suite implementation notes (p3)
+
+The focused utility suite compiles only `utility_harness.c` with the production
+request and event units. Its explicit `main()` constructs the unittest cases;
+module import by generic discovery defines no test cases and starts no compiler
+or child process. The harness modes are test-only and do not expand the shipped
+driver interface. It covers envelope/lease closure, duplicate decoded keys,
+UTF-8 and surrogate handling, session/version/argv/request boundaries, owned
+0600 regular-file checks and FIFO rejection, JSONL event ordering/escaping,
+typed artifact output, LF-inclusive aggregate accounting, bounded text chunks,
+split UTF-8 scalar reassembly, and artifact/terminal preservation after text
+budget exhaustion. It also covers inclusive 4096-byte text/error limits,
+terminal truncation after buffered text loss, and no partial frame when the
+aggregate byte or event-count budget is exhausted. Event count boundary
+fixtures use writer counters only where reaching the boundary through
+serialized output would consume the lower text budget first.
+
+The request utility suite follows p2's two-phase parser API. Syntactically valid
+fractional and exponent JSON number tokens remain exact lexical values through
+correlation; `qfli_toolchain_request_validate` classifies them as semantic
+`NON_INTEGER` failures after the harness emits `accepted`. Integer-form tokens
+outside int64 or the timeout range likewise become post-accept
+`INTEGER_RANGE` bad requests. The test asserts this phase boundary and does not
+weaken the contract or add a guessed action-driver test.
+
+The harness compiles the architecture-gated production request unit as hosted
+Linux x86_64, with the real request/events headers and implementations. No host
+ABI override, allocator hook, or production test bypass is added. A failure to
+find the hosted compiler, any source, or a successful strict build is fatal.
+
+p6 owns `android-toolchain-events.h/.c`. The hosted utility harness uses only
+the public writer functions, including `finish_text` at stream EOF. It verifies
+the adopted event budget behavior: each LF counts; text is limited to the
+1 MiB aggregate minus artifact and terminal reserves; after text exhaustion,
+artifact and terminal still fit and remain valid; terminal rejection leaves
+writer state unchanged. UTF-8 split-across-calls uses the public streaming API.
+
+Source review found one harness assertion mismatch: options validation reports
+`UNKNOWN_KEY`, while the harness status formatter omitted that enum value. The
+formatter now maps it to `unknown_key`, matching the assertion and public
+request status.
+
+No local compilation or suite invocation was performed. The first executable
+acceptance is p9's hosted Linux job. Full production-driver process behavior,
+compiler dispatch and Next-UID runtime proof remain outside this utility slice.
