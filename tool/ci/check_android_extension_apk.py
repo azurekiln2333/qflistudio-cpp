@@ -709,8 +709,9 @@ def verify_string_resources(decoded: dict, metadata: dict,
                 "meta-data for "
                 f"{key} references 0x{manifest_id:08x}, but {name} is "
                 f"0x{record['id']:08x}")
-        require(manifest_id not in bound_ids,
-                f"meta-data {key} aliases the resource bound to {bound_ids[manifest_id]}")
+        bound = bound_ids.get(manifest_id)
+        require(bound is None,
+                f"meta-data {key} aliases the resource bound to {bound}")
         bound_ids[manifest_id] = key
         expected = metadata[key]
         require(record["value"] == expected,
