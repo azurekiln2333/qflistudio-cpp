@@ -22,7 +22,7 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-  // Non-zero but short: the real `Future.delayed` path without a second each.
+  // Non-zero durations driven entirely by pumped fake time.
   const minimum = Duration(milliseconds: 40);
   const settle = Duration(milliseconds: 1);
   const subscribe = Duration(milliseconds: 10);
@@ -95,20 +95,26 @@ void main() {
     expect(find.text('Home'), findsNothing);
 
     // Initial and bootstrap progress use the shared platform channel.
-    await pumpUntil(
-      tester,
-      () => calls.any((call) => (call.arguments as Map)['progress'] == 1 / 3),
+    await tester.pump(subscribe);
+    expect(
+      calls.any((call) => (call.arguments as Map)['progress'] == 1 / 3),
+      isTrue,
     );
     expect(calls.first.method, 'startupProgress');
     expect(calls.first.arguments, {'progress': 0.05});
 
-    // Home builds, but the frame is still held.
+    // Home builds, but the frame stays held until the entry-time floor elapses.
     loading.complete();
-    await pumpUntil(tester, () => find.text('Home').evaluate().isNotEmpty);
+    await tester.pump(Duration.zero);
+    expect(find.text('Home'), findsOneWidget);
     expect(tester.binding.sendFramesToEngine, isFalse);
 
-    await settleStartup(tester, completion);
+    await tester.pump(minimum - subscribe - const Duration(milliseconds: 1));
+    expect(tester.binding.sendFramesToEngine, isFalse);
+    await tester.pump(const Duration(milliseconds: 1));
     expect(tester.binding.sendFramesToEngine, isTrue);
+    expect(await settleStartup(tester, completion), isNull);
+    expect(find.text('Home'), findsOneWidget);
     final values = calls
         .map((call) => (call.arguments as Map)['progress'] as double)
         .toList();
@@ -119,6 +125,59 @@ void main() {
     ready.dispose();
   });
 
+  for (final floor in [
+    const Duration(hours: 1),
+    Duration.zero,
+    const Duration(milliseconds: -1),
+  ]) {
+    testWidgets('an elapsed $floor floor still waits for the ready home layout', (
+      tester,
+    ) async {
+      mockProgress(<MethodCall>[]);
+      final startup = OhosStartup(binding: tester.binding);
+      final loading = Completer<void>();
+      final ready = ValueNotifier<bool>(false);
+      bool? sentFramesAtHomeLayout;
+
+      startup.holdFirstFrame();
+      final completion = startup.complete((_) async {
+        await loading.future;
+        ready.value = true;
+      }, minimum: floor, settle: Duration.zero, subscribe: subscribe);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: ready,
+            builder: (_, value, _) => LayoutBuilder(
+              builder: (_, _) {
+                if (value) {
+                  sentFramesAtHomeLayout ??= tester.binding.sendFramesToEngine;
+                }
+                return Text(value ? 'Home' : 'Loading');
+              },
+            ),
+          ),
+        ),
+      );
+
+      // Expiring the floor must not release a frame while loading is unresolved.
+      await tester.pump(const Duration(hours: 1));
+      expect(tester.binding.sendFramesToEngine, isFalse);
+      expect(find.text('Home'), findsNothing);
+
+      loading.complete();
+      expect(await settleStartup(tester, completion), isNull);
+      // Even without a remaining floor or settle delay, layout precedes release.
+      expect(sentFramesAtHomeLayout, isFalse);
+      expect(find.text('Home'), findsOneWidget);
+      expect(tester.binding.sendFramesToEngine, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      ready.dispose();
+    });
+  }
+
   testWidgets('releases the first frame if bootstrap fails', (tester) async {
     mockProgress(<MethodCall>[]);
     final startup = OhosStartup(binding: tester.binding);
@@ -128,16 +187,14 @@ void main() {
 
     final completion = startup.complete(
       (_) async => throw StateError('load failed'),
-      minimum: minimum,
+      minimum: const Duration(days: 1),
       settle: settle,
       subscribe: subscribe,
     );
     final error = await settleStartup(tester, completion);
     expect(error, isStateError);
     expect(tester.binding.sendFramesToEngine, isTrue);
-    // Fake time does not advance the Stopwatch, so the remaining floor is still
-    // awaited; pump past it so no timer is left pending.
-    await tester.pump(subscribe + minimum + settle);
+    // Leave fake time before the floor: the framework rejects an orphan timer.
   });
 
   testWidgets('startup completes when progress cannot be delivered', (
