@@ -1,0 +1,14 @@
+{
+  "schema": 1, "revision": 1, "protocol": "qfli-toolchain/1",
+  "language": "cpp", "languages": ["cpp"],
+  "platforms": {
+    "ohos": {
+      "presentation": "receiver", "delivery": "none", "nestedPath": false,
+      "commands": {}, "actions": []
+    },
+    "android": {
+      "presentation": "caller", "delivery": "none", "nestedPath": false,
+      "commands": {}, "actions": []
+    }
+  }
+}
