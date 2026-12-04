@@ -150,6 +150,14 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
   page's layout, including a `finally` release on failure. Progress travels
   through `qflistudio/platform.startupProgress` to the native event hub; accept
   only finite numbers and clamp them to 0..1. Unsubscribe when the view leaves.
+- `OhosStartup.complete` measures its display floor from entry with a
+  cancellable `Timer` in the active Zone. Complete the floor immediately for
+  nonpositive durations. After successful loading, await that gate alongside
+  the settle delay, then await `endOfFrame`. Cancel the timer in `finally`
+  before releasing the frame, including when loading fails. Do not combine
+  a wall-clock `Stopwatch` with fake-time widget delays. Widget tests assert
+  unresolved-load hold, the exact floor boundary, ready-home layout before
+  release and failure without an orphan timer.
 - Keep AppScope `app_icon.png`, entry `icon.png`, and Flutter
   `assets/app_icon.png` in sync. Native resource compilation can resize PNGs,
   so inspect packaged artwork as well as the Flutter asset hash. Check the

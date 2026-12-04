@@ -23,6 +23,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Application Installers](./app-installers.md) | GitHub installer builds for six platforms, native inputs, signing boundary and download contents | Recorded |
 | [Code Analysis](./code-analysis.md) | Exact unsaved Clang snapshots, ranges, confinement, lifecycle and package gates | Recorded |
 | [Android Runtime](./android-runtime.md) | Android LLVM packages, process isolation, streaming and cancellation | Recorded |
+| [Cross-app Toolchain](./cross-app-toolchain.md) | Correlated requests, literal source operands, bounded supervision and hosted ELF gates | Recorded |
 | [OHOS Runtime](./ohos-runtime.md) | Signed LLVM/WASI interpreter, threads, resource hashes, NAPI ownership and phone verification | Recorded |
 | [Source Selection](./source-selection.md) | Selected-entry compilation, concise run labels, and native/browser source lists | Recorded |
 | [Desktop Runtime](./desktop-runtime.md) | Mixed translation units, language modes, libm, process cleanup and verification | Recorded |
