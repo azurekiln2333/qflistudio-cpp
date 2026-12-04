@@ -113,27 +113,6 @@ static int invoke_host_compiler(const char *source, const char *object,
     return 100;
 }
 
-static int invoke_host_linker(const char *object, const char *output) {
-    const pid_t child = fork();
-    if (child < 0) return 97;
-    if (child == 0) {
-        dprintf(STDERR_FILENO, "fixture-host-linker-child pid=%ld pgid=%ld\n",
-                (long)getpid(), (long)getpgrp());
-        char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC, "-shared",
-            "-Wl,-z,defs", "-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
-            (char *)object, "-o", (char *)output, NULL};
-        execv(QFLI_FIXTURE_HOST_CC, arguments);
-        _exit(98);
-    }
-    int status = 0;
-    while (waitpid(child, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        return 99;
-    }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return 100;
-}
-
 static int run_fake_clang(int argc, char **argv) {
     record_invocation(argc, argv);
     const char *output = value_after(argc, argv, "-o=");
@@ -176,6 +155,27 @@ static int run_fake_clang(int argc, char **argv) {
 
 int main(int argc, char **argv) { return run_fake_clang(argc, argv); }
 #elif QFLI_FIXTURE_ROLE == 2
+static int invoke_host_linker(const char *object, const char *output) {
+    const pid_t child = fork();
+    if (child < 0) return 97;
+    if (child == 0) {
+        dprintf(STDERR_FILENO, "fixture-host-linker-child pid=%ld pgid=%ld\n",
+                (long)getpid(), (long)getpgrp());
+        char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC, "-shared",
+            "-Wl,-z,defs", "-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
+            (char *)object, "-o", (char *)output, NULL};
+        execv(QFLI_FIXTURE_HOST_CC, arguments);
+        _exit(98);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        return 99;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 100;
+}
+
 static const char *linker_object_argument(int argc, char **argv) {
     for (int index = 1; index < argc; ++index) {
         const char *dot = strrchr(argv[index], '.');
