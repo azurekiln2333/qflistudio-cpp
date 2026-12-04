@@ -609,23 +609,30 @@ def verify_manifest(manifest_data: bytes) -> dict:
     }
 
 
-# AAPT prints one declaration line per resource and then one value line per
-# configuration; every quoted literal belongs to the most recent declaration.
-# Both the aapt1 ("dump resources") and aapt2 layouts fit that shape, so the
-# parser does not assert an exact vendor line format.
+# AAPT1's ResTable::print/print_value grammar, not the AAPT2 dump layout.
+# Source: AOSP frameworks/base 99b01a65cc4c104933788b3143285ab6bae65827,
+# libs/androidfw/ResourceTypes.cpp:7637-7701, 7813-7817, 7909-7967.
+# ``d=0x...`` is a pool index, never text. ``dump --values resources``
+# prints one typed literal immediately after each compiled resource record.
+RESOURCE_RECORD_PREFIX = re.compile(r"^[ \t]*(?:spec[ \t]+)?resource\b")
 RESOURCE_DECLARATION = re.compile(
     r"\b(?P<type>[A-Za-z][A-Za-z0-9_-]*)/(?P<name>[A-Za-z0-9_.]+)\b")
-RESOURCE_ID_IN_LINE = re.compile(r"0x([0-9a-fA-F]{8})")
-TYPE_SECTION = re.compile(r"^\s*type\s+\S+\s+configCount=")
-QUOTED_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
-ESCAPE_SEQUENCE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
-SIMPLE_ESCAPES = {
-    "\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t", "r": "\r", "0": "\0",
-}
+RESOURCE_RECORD = re.compile(
+    r"^[ \t]*(?P<spec>spec[ \t]+)?resource[ \t]+"
+    r"0x(?P<id>[0-9a-fA-F]{8})[ \t]+"
+    r"(?P<package>[A-Za-z0-9_.]+):(?P<type>[A-Za-z][A-Za-z0-9_-]*)/"
+    r"(?P<name>[A-Za-z0-9_.]+):[ \t]+(?P<detail>.*)$")
+RESOURCE_SPEC_FLAGS = re.compile(r"flags=0x[0-9a-fA-F]{8}")
+RESOURCE_COMPILED_VALUE = re.compile(
+    r"t=0x(?P<type>[0-9a-fA-F]{2}) d=0x[0-9a-fA-F]{8} "
+    r"\(s=0x0008 r=0x00\)(?: \(PUBLIC\))?")
+STRING_VALUE_RECORD = re.compile(
+    r'^[ \t]*\((?:string8|string16)\) (?P<literal>"(?:[^"\\\n]|\\.)*")[ \t]*$')
+AAPT_SIMPLE_ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
 
 
 def _unescape_quoted(fragment: str, label: str) -> str:
-    """Decode one C-style quoted literal printed by aapt."""
+    """Invert exactly ResTable::normalizeForOutput's three escapes."""
     require(fragment.startswith('"') and fragment.endswith('"') and len(fragment) >= 2,
             f"{label}: value is not a quoted string")
     body = fragment[1:-1]
@@ -633,74 +640,87 @@ def _unescape_quoted(fragment: str, label: str) -> str:
     cursor = 0
     while cursor < len(body):
         character = body[cursor]
+        cursor += 1
         if character != "\\":
             result.append(character)
-            cursor += 1
             continue
-        match = ESCAPE_SEQUENCE.match(body, cursor)
-        require(match is not None, f"{label}: value ends with an incomplete escape")
-        token = match.group(1)
-        cursor = match.end()
-        if token.startswith("u") and len(token) == 5:
-            result.append(chr(int(token[1:], 16)))
-        elif token.startswith("x") and len(token) == 3:
-            result.append(chr(int(token[1:], 16)))
-        else:
-            require(token in SIMPLE_ESCAPES, f"{label}: unsupported escape \\{token}")
-            result.append(SIMPLE_ESCAPES[token])
+        require(cursor < len(body), f"{label}: value ends with an incomplete escape")
+        token = body[cursor]
+        cursor += 1
+        require(token in AAPT_SIMPLE_ESCAPES, f"{label}: unsupported AAPT escape \\{token}")
+        result.append(AAPT_SIMPLE_ESCAPES[token])
     return "".join(result)
 
 
 def parse_decoded_string_resources(text: str) -> dict:
-    """Collect the compiled id and value of every expected string resource.
+    """Bind each expected AAPT1 id/TYPE_STRING row to its next typed literal.
 
-    ``aapt dump resources`` (both the aapt1 and aapt2 layouts) declares a
-    resource before printing one quoted literal per configuration.  Quoted spans
-    are removed before the declaration search, so a value such as
-    "qfli-toolchain/1" is never mistaken for a ``type/name`` declaration and a
-    one-line vendor layout still yields its declaration.  The declared id is
-    retained so each manifest ``meta-data`` reference can be bound to the one
-    resource name it claims to point at.
+    Spec rows and compiled rows must agree on the package, string name and id.
+    Every compiled row for an expected name must have a decoded value, even
+    when a previous configuration already supplied one. Unknown, absent and
+    conflicting values fail instead of becoming pool-index text or a fallback.
     """
     collected: dict[str, list[str]] = {}
     ids: dict[str, int] = {}
     declared: set[str] = set()
     current: str | None = None
-    for number, line in enumerate(text.splitlines(), start=1):
-        literals = QUOTED_LITERAL.findall(line)
-        # Quoted spans are blanked so a value cannot look like a declaration;
-        # the literal bytes themselves are kept for the value comparison.
-        unquoted = QUOTED_LITERAL.sub("", line)
-        declaration = RESOURCE_DECLARATION.search(unquoted)
-        if declaration is not None:
-            # A declaration of any other resource type ends the block, so its
-            # literals are not attributed to the string resource above it.
-            current = (declaration.group("name")
-                       if declaration.group("type") == "string"
-                       and declaration.group("name") in RESOURCE_NAMES
-                       else None)
-            if current is not None:
-                declared.add(current)
-                identifier = RESOURCE_ID_IN_LINE.search(unquoted[:declaration.start()])
-                if identifier is not None:
-                    value = int(identifier.group(1), 16)
-                    require(value != 0,
-                            f"resource {current} declares the null resource id")
-                    prior = ids.get(current)
-                    require(prior is None or prior == value,
-                            f"resource {current} is declared with two different ids")
-                    ids[current] = value
-        if current is None or TYPE_SECTION.match(line):
+    pending_value: str | None = None
+    # AAPT escapes LF, but preserves CR, tabs and Unicode line separators in
+    # literals. splitlines() would silently split or discard those value bytes.
+    for number, line in enumerate(text.split("\n"), start=1):
+        if pending_value is not None:
+            value_record = STRING_VALUE_RECORD.fullmatch(line)
+            require(value_record is not None,
+                    f"resource {pending_value} "
+                    + ("has an unknown compiled value" if line.lstrip().startswith(("(", '"'))
+                       else "declares no compiled value"))
+            collected.setdefault(pending_value, []).append(
+                _unescape_quoted(value_record.group("literal"),
+                                 f"{pending_value} (line {number})"))
+            pending_value = None
             continue
-        for literal in literals:
-            collected.setdefault(current, []).append(
-                _unescape_quoted(literal, f"{current} (line {number})"))
+
+        if RESOURCE_RECORD_PREFIX.match(line):
+            current = None
+            declaration = RESOURCE_DECLARATION.search(line)
+            if declaration is None or declaration.group("name") not in RESOURCE_NAMES:
+                continue
+            current = declaration.group("name")
+            record = RESOURCE_RECORD.fullmatch(line)
+            require(record is not None and record.group("name") == current,
+                    f"resource {current} has no declared resource id or has a malformed record")
+            require(record.group("package") == PACKAGE_NAME,
+                    f"resource {current} is declared in the wrong package")
+            require(record.group("type") == "string",
+                    f"resource {current} is not declared as a string")
+            identifier = int(record.group("id"), 16)
+            require(identifier != 0, f"resource {current} declares the null resource id")
+            prior = ids.get(current)
+            require(prior is None or prior == identifier,
+                    f"resource {current} is declared with two different ids")
+            ids[current] = identifier
+            declared.add(current)
+            if record.group("spec") is not None:
+                require(RESOURCE_SPEC_FLAGS.fullmatch(record.group("detail")) is not None,
+                        f"resource {current} has an unknown spec record")
+                continue
+            compiled = RESOURCE_COMPILED_VALUE.fullmatch(record.group("detail"))
+            require(compiled is not None,
+                    f"resource {current} has an unknown compiled record")
+            compiled_type = int(compiled.group("type"), 16)
+            require(compiled_type == TYPE_STRING,
+                    f"resource {current} is not a compiled string (t=0x{compiled_type:02x})")
+            pending_value = current
+        elif current is not None and line.lstrip().startswith(("(", '"')):
+            raise ApkCheckError(f"resource {current} has an unbound compiled value")
+
+    if pending_value is not None:
+        raise ApkCheckError(f"resource {pending_value} declares no compiled value")
     values: dict[str, dict] = {}
     for name, candidates in collected.items():
         unique = sorted(set(candidates))
         require(len(unique) == 1,
                 f"resource {name} has conflicting decoded values: {unique}")
-        require(name in ids, f"resource {name} has no declared resource id")
         values[name] = {"id": ids[name], "value": unique[0]}
     for name in sorted(declared - set(values)):
         raise ApkCheckError(f"resource {name} declares no compiled value")
@@ -1063,7 +1083,7 @@ def decode_apk_resources(aapt: Path, apk: Path) -> dict:
     """Decode compiled string resources with the pinned build-tools AAPT."""
     require(aapt.is_file() and not aapt.is_symlink(),
             f"aapt binary is missing or not regular: {aapt}")
-    command = [str(aapt), "dump", "resources", str(apk)]
+    command = [str(aapt), "dump", "--values", "resources", str(apk)]
     try:
         completed = subprocess.run(
             command,

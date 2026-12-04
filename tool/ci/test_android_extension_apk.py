@@ -420,35 +420,68 @@ def _insert_signing_block(apk: bytes, pairs: bytes) -> bytes:
 
 
 def decode_value(value: str) -> str:
-    """Render one aapt-quoted literal the way aapt dump resources prints it."""
-    body = (value.replace("\\", "\\\\").replace('"', '\\"')
-            .replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r"))
+    """Mirror only AOSP ResTable::normalizeForOutput's three escapes."""
+    body = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     return f'"{body}"'
 
 
 def aapt_dump(metadata: dict | None = None, *, drop: tuple[str, ...] = (),
               override: dict | None = None, ids: dict | None = None) -> str:
-    """Render the subset of aapt dump resources this checker consumes."""
-    values = METADATA if metadata is None else metadata
-    values = {**values, **(override or {})}
+    """Render AAPT1's sourced ``dump --values resources`` record grammar."""
+    values = {**(METADATA if metadata is None else metadata), **(override or {})}
     ids = {**{key: resource_id_for(key) for key in CONTRACT_METADATA_NAMES},
            **(ids or {})}
-    lines = ["Package Resources:",
-             f"type 0 configCount=1 entryCount={len(CONTRACT_METADATA_NAMES)}", ""]
-    for key, name in apk_check.STRING_RESOURCES:
-        if key in drop or name in drop:
-            continue
-        # The dump is keyed by the external contract name, so the owner-local
-        # adapter is applied on this side too.
-        external = apk_check.MANIFEST_KEY_FOR_RESOURCE[key]
-        identifier = ids[external]
-        lines.append(f"    spec resource 0x{identifier:08x}"
+    rows = [(key, name, ids[apk_check.MANIFEST_KEY_FOR_RESOURCE[key]])
+            for key, name in apk_check.STRING_RESOURCES
+            if key not in drop and name not in drop]
+    lines = ["Package Groups (1)",
+             f"Package Group 0 id=0x7f packageCount=1 name={apk_check.PACKAGE_NAME}",
+             f"  Package 0 id=0x7f name={apk_check.PACKAGE_NAME}",
+             f"    type 0 configCount=1 entryCount={len(rows)}"]
+    for _, name, identifier in rows:
+        lines.append(f"      spec resource 0x{identifier:08x}"
                      f" {apk_check.PACKAGE_NAME}:string/{name}: flags=0x00000000")
-        lines.append(f"    resource 0x{identifier:08x}"
+    lines.append("      config (default):")
+    for key, name, identifier in rows:
+        lines.append(f"        resource 0x{identifier:08x}"
                      f" {apk_check.PACKAGE_NAME}:string/{name}: t=0x03 d=0x00000000"
                      " (s=0x0008 r=0x00)")
-        lines.append(f"      ({'default'}) (string8) {decode_value(values[key])}")
-        lines.append("")
+        lines.append(f"          (string8) {decode_value(values[key])}")
+    return "\n".join(lines) + "\n"
+
+
+def observed_aapt_dump(*, include_values: bool = False,
+                       string_kind: str = "string8") -> str:
+    """Reproduce job 144809488093's exact 1932-byte index-only stdout.
+
+    Optional literals are synthetic, not observed: their placement and grammar
+    follow AOSP ResTable::print/print_value at the pinned source in the checker.
+    """
+    rows = (
+        ("qfli_toolchain_actions", 0x7F010000, 0x00000001, "[]"),
+        ("qfli_toolchain_assets_version", 0x7F010001, 0x00000005, "1"),
+        ("qfli_toolchain_commands", 0x7F010002, 0x00000006, "{}"),
+        ("qfli_toolchain_language", 0x7F010003, 0x00000002, "cpp"),
+        ("qfli_toolchain_manifest", 0x7F010004, 0x00000004, "qfli-toolchain/manifest.json"),
+        ("qfli_toolchain_protocol", 0x7F010005, 0x00000003, "qfli-toolchain/1"),
+        ("qfli_toolchain_version", 0x7F010006, 0x00000000, "1.0.0"),
+    )
+    lines = [
+        "Package Groups (1)",
+        "Package Group 0 id=0x7f packageCount=1 name=" + apk_check.PACKAGE_NAME,
+        "  Package 0 id=0x7f name=" + apk_check.PACKAGE_NAME,
+        f"    type 0 configCount=1 entryCount={len(rows)}",
+    ]
+    for name, identifier, _, _ in rows:
+        lines.append(f"      spec resource 0x{identifier:08x}"
+                     f" {apk_check.PACKAGE_NAME}:string/{name}: flags=0x00000000")
+    lines.append("      config (default):")
+    for name, identifier, data_index, value in rows:
+        lines.append(f"        resource 0x{identifier:08x}"
+                     f" {apk_check.PACKAGE_NAME}:string/{name}: t=0x03 "
+                     f"d=0x{data_index:08x} (s=0x0008 r=0x00)")
+        if include_values:
+            lines.append(f"          ({string_kind}) {decode_value(value)}")
     return "\n".join(lines) + "\n"
 
 
@@ -517,12 +550,15 @@ class CheckerTestCase(unittest.TestCase):
 
     def run_check(self, apk: Path | None = None, release: Path | None = None) -> dict:
         target = apk or self.apk()
-        with mock.patch.object(
-                apk_check, "decode_apk_resources",
-                side_effect=lambda _aapt, _apk: apk_check.parse_decoded_string_resources(
-                    self.aapt_text)):
-            return apk_check.check_extension_apk(
+        completed = apk_check.subprocess.CompletedProcess(
+            [], 0, self.aapt_text.encode("utf-8"), b"")
+        with mock.patch.object(apk_check.subprocess, "run", return_value=completed) as run:
+            report = apk_check.check_extension_apk(
                 target, release or self.release, self.stage, self.gradle, self.aapt)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0],
+                         [str(self.aapt), "dump", "--values", "resources", str(target)])
+        return report
 
 
 class GreenPackageTest(CheckerTestCase):
@@ -939,30 +975,230 @@ class StagedResourceFailureTest(CheckerTestCase):
             apk_check.parse_decoded_string_resources(text)
 
     def test_resource_declared_with_two_ids_is_rejected(self) -> None:
-        text = aapt_dump() + ("    spec resource 0x7f019999"
-                             " qfli:string/qfli_toolchain_protocol: flags=0x00000000")
+        text = aapt_dump() + ("      spec resource 0x7f019999"
+                             f" {apk_check.PACKAGE_NAME}:string/qfli_toolchain_protocol:"
+                             " flags=0x00000000")
         with self.assertRaisesRegex(apk_check.ApkCheckError, "two different ids"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_aapt_index_only_dump_is_not_treated_as_compiled_text(self) -> None:
+        # Hosted AAPT output reports d=0x... string-pool indices, with no
+        # literals, unless the checker requests --values.
+        text = observed_aapt_dump()
+        self.assertEqual(len(text.encode("utf-8")), 1932)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "resource qfli_toolchain_actions declares no compiled value"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_non_string_compiled_value_is_rejected(self) -> None:
+        text = aapt_dump().replace(
+            "qfli_toolchain_actions: t=0x03", "qfli_toolchain_actions: t=0x01", 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "qfli_toolchain_actions is not a compiled string"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_untyped_quoted_value_is_rejected(self) -> None:
+        text = aapt_dump().replace('(string8) "[]"', '(other) "[]"', 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "qfli_toolchain_actions has an unknown compiled value"):
             apk_check.parse_decoded_string_resources(text)
 
     def test_resource_without_a_compiled_value_is_rejected(self) -> None:
         text = "\n".join([
             "Package Resources:",
             "    spec resource 0x7f010005"
-            " qfli:string/qfli_toolchain_assets_version: flags=0x00000000",
+            f" {apk_check.PACKAGE_NAME}:string/qfli_toolchain_assets_version: flags=0x00000000",
             "    resource 0x7f010005"
-            " qfli:string/qfli_toolchain_assets_version: t=0x03 d=0x00000000",
+            f" {apk_check.PACKAGE_NAME}:string/qfli_toolchain_assets_version:"
+            " t=0x03 d=0x00000000 (s=0x0008 r=0x00)",
         ])
         with self.assertRaisesRegex(apk_check.ApkCheckError,
                                     "declares no compiled value"):
             apk_check.parse_decoded_string_resources(text)
 
 
+class AaptObservedGrammarTest(CheckerTestCase):
+    """The hosted index-only layout plus literals from the official grammar."""
+
+    EXPECTED = {
+        "qfli_toolchain_actions": {"id": 0x7F010000, "value": "[]"},
+        "qfli_toolchain_assets_version": {"id": 0x7F010001, "value": "1"},
+        "qfli_toolchain_commands": {"id": 0x7F010002, "value": "{}"},
+        "qfli_toolchain_language": {"id": 0x7F010003, "value": "cpp"},
+        "qfli_toolchain_manifest": {"id": 0x7F010004,
+                                    "value": "qfli-toolchain/manifest.json"},
+        "qfli_toolchain_protocol": {"id": 0x7F010005, "value": "qfli-toolchain/1"},
+        "qfli_toolchain_version": {"id": 0x7F010006, "value": "1.0.0"},
+    }
+
+    def test_sourced_string8_and_string16_rows_bind_all_seven_ids(self) -> None:
+        for kind in ("string8", "string16"):
+            with self.subTest(kind=kind):
+                parsed = apk_check.parse_decoded_string_resources(
+                    observed_aapt_dump(include_values=True, string_kind=kind))
+                self.assertEqual(parsed, self.EXPECTED)
+
+    def test_numeric_only_dump_is_rejected_by_the_whole_package_check(self) -> None:
+        self.aapt_text = observed_aapt_dump()
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "qfli_toolchain_actions declares no compiled value") as raised:
+            self.run_check()
+        self.assertIn("aapt dump resources stdout excerpt ", str(raised.exception))
+
+    def test_observed_id_order_passes_the_whole_package_check(self) -> None:
+        ids = {"actions": 0x7F010000, "assetsVersion": 0x7F010001,
+               "commands": 0x7F010002, "language": 0x7F010003,
+               "manifest": 0x7F010004, "protocol": 0x7F010005, "version": 0x7F010006}
+        for kind in ("string8", "string16"):
+            with self.subTest(kind=kind):
+                self.aapt_text = observed_aapt_dump(include_values=True, string_kind=kind)
+                report = self.run_check(self.apk(manifest=build_manifest(metadata_ids=ids)))
+                self.assertEqual(report["resources"],
+                                 {name: entry["value"] for name, entry in self.EXPECTED.items()})
+
+    def test_exact_aosp_escaping_preserves_every_value_byte(self) -> None:
+        value = '雪"\\\n\t\r\v\f\x85\u2028\u2029 @string/not_a_reference'
+        self.assertEqual(decode_value('a\\b"c\nd\t\r'), '"a\\\\b\\"c\\nd\t\r"')
+        for kind in ("string8", "string16"):
+            with self.subTest(kind=kind):
+                text = aapt_dump(override={"actions": value}).replace(
+                    "(string8)", f"({kind})")
+                parsed = apk_check.parse_decoded_string_resources(text)
+                self.assertEqual(parsed["qfli_toolchain_actions"]["value"], value)
+
+    def test_literal_is_not_reinterpreted_as_a_resource_declaration(self) -> None:
+        value = ('resource 0x7f019999 '
+                 'com.azurekiln.qfli.cpp.toolchain:string/qfli_toolchain_protocol: '
+                 't=0x01 d=0x00000000 "decoy"')
+        parsed = apk_check.parse_decoded_string_resources(
+            aapt_dump(override={"actions": value}))
+        self.assertEqual(parsed["qfli_toolchain_actions"]["value"], value)
+        self.assertEqual(parsed["qfli_toolchain_protocol"]["id"], resource_id_for("protocol"))
+
+    def test_public_string_and_equal_repeated_configuration_are_accepted(self) -> None:
+        text = observed_aapt_dump(include_values=True)
+        public = text.replace("(s=0x0008 r=0x00)", "(s=0x0008 r=0x00) (PUBLIC)")
+        parsed = apk_check.parse_decoded_string_resources(text + public)
+        self.assertEqual(parsed, self.EXPECTED)
+
+    def test_unknown_or_unquoted_value_after_valid_configuration_is_not_skipped(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        for replacement in ('(string) null', '(reference) 0x7f010000',
+                            '(other) "[]"', '(string8) []',
+                            '(default) (string8) "[]"', '(string8) "[]" trailing',
+                            '(string8) "[]" "second"', '(string8) "unterminated'):
+            with self.subTest(replacement=replacement):
+                malformed = good.replace('(string8) "[]"', replacement, 1)
+                with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                            "qfli_toolchain_actions has an unknown compiled value"):
+                    apk_check.parse_decoded_string_resources(good + malformed)
+
+    def test_unknown_escapes_are_not_decoded_using_a_guessed_grammar(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        for escaped in (r"\t", r"\r", r"\u005b", r"\x5b", r"\q", r"\/", r"\'", r"\0"):
+            with self.subTest(escaped=escaped):
+                malformed = good.replace('(string8) "[]"', f'(string8) "{escaped}"', 1)
+                with self.assertRaisesRegex(apk_check.ApkCheckError, "unsupported AAPT escape"):
+                    apk_check.parse_decoded_string_resources(malformed)
+
+    def test_absent_value_in_any_configuration_is_not_covered_by_a_good_one(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        malformed = good.replace('          (string8) "[]"\n', "", 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "qfli_toolchain_actions declares no compiled value"):
+            apk_check.parse_decoded_string_resources(good + malformed)
+
+    def test_value_cannot_be_donated_across_an_unrelated_resource(self) -> None:
+        text = observed_aapt_dump(include_values=True).replace(
+            '          (string8) "[]"',
+            '        resource 0x7f020000 '
+            'com.azurekiln.qfli.cpp.toolchain:drawable/decoy: '
+            't=0x03 d=0x00000001 (s=0x0008 r=0x00)\n'
+            '          (string8) "[]"', 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "qfli_toolchain_actions declares no compiled value"):
+            apk_check.parse_decoded_string_resources(text)
+
+    def test_spec_only_and_extra_unbound_values_are_rejected(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        first = good.index("        resource ")
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "declares no compiled value"):
+            apk_check.parse_decoded_string_resources(good[:first])
+        doubled = good.replace('(string8) "[]"', '(string8) "[]"\n          (string8) "[]"', 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "unbound compiled value"):
+            apk_check.parse_decoded_string_resources(doubled)
+
+    def test_invalid_typed_rows_do_not_borrow_correct_literals(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        for original, replacement, error in (
+            ("qfli_toolchain_actions: t=0x03", "qfli_toolchain_actions: t=0x01",
+             "not a compiled string"),
+            ("qfli_toolchain_actions: t=0x03", "qfli_toolchain_actions: t=0x10",
+             "not a compiled string"),
+            ("qfli_toolchain_actions: t=0x03", "qfli_toolchain_actions: type=string",
+             "unknown compiled record"),
+            ("d=0x00000001", "d=not-an-index", "unknown compiled record"),
+            ("(s=0x0008 r=0x00)", "(s=0x0007 r=0x00)", "unknown compiled record"),
+            ("(s=0x0008 r=0x00)", "(s=0x0008 r=0x01)", "unknown compiled record"),
+            ("qfli_toolchain_actions: t=0x03 d=0x00000001 (s=0x0008 r=0x00)",
+             "qfli_toolchain_actions: <bag>", "unknown compiled record"),
+            ("flags=0x00000000", "flags=unknown", "unknown spec record"),
+        ):
+            with self.subTest(replacement=replacement):
+                with self.assertRaisesRegex(apk_check.ApkCheckError, error):
+                    apk_check.parse_decoded_string_resources(
+                        good.replace(original, replacement, 1))
+
+    def test_spec_and_compiled_identity_must_agree(self) -> None:
+        good = observed_aapt_dump(include_values=True)
+        for original, replacement, error in (
+            ("resource 0x7f010000", "resource 0x00000000", "null resource id"),
+            ("        resource 0x7f010000", "        resource 0x7f019999", "two different ids"),
+            ("        resource 0x7f010000", "        resource invalid", "no declared resource id"),
+            ("string/qfli_toolchain_actions:", "string/qfli_toolchain_actions.:",
+             "malformed record"),
+            ("com.azurekiln.qfli.cpp.toolchain:string/qfli_toolchain_actions:",
+             "other.package:string/qfli_toolchain_actions:", "wrong package"),
+            ("string/qfli_toolchain_actions:", "integer/qfli_toolchain_actions:",
+             "not declared as a string"),
+        ):
+            with self.subTest(replacement=replacement):
+                with self.assertRaisesRegex(apk_check.ApkCheckError, error):
+                    apk_check.parse_decoded_string_resources(
+                        good.replace(original, replacement, 1))
+
+    def test_observed_ids_still_require_manifest_binding_and_seven_value_equality(self) -> None:
+        text = observed_aapt_dump(include_values=True)
+        ids = {"actions": 0x7F010000, "assetsVersion": 0x7F010001,
+               "commands": 0x7F010002, "language": 0x7F010003,
+               "manifest": 0x7F010004, "protocol": 0x7F010005, "version": 0x7F010006}
+        parsed = apk_check.parse_decoded_string_resources(text)
+        self.assertEqual(apk_check.verify_string_resources(parsed, METADATA, ids),
+                         {name: entry["value"] for name, entry in self.EXPECTED.items()})
+        swapped = {**ids, "protocol": ids["language"], "language": ids["protocol"]}
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "meta-data for protocol"):
+            apk_check.verify_string_resources(parsed, METADATA, swapped)
+        tampered = apk_check.parse_decoded_string_resources(
+            text.replace('(string8) "cpp"', '(string8) "c++"', 1))
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "staged metadata.language"):
+            apk_check.verify_string_resources(tampered, METADATA, ids)
+        missing = dict(parsed)
+        del missing["qfli_toolchain_version"]
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "compiled string resources differ"):
+            apk_check.verify_string_resources(missing, METADATA, ids)
+        conflicting = text.replace('(string8) "cpp"', '(string8) "c++"', 1)
+        with self.assertRaisesRegex(apk_check.ApkCheckError, "conflicting decoded values"):
+            apk_check.parse_decoded_string_resources(text + conflicting)
+
+
 class AaptParseDiagnosticTest(CheckerTestCase):
-    """Mock only AAPT; exercise the unchanged parser and its failure boundary."""
+    """Mock only AAPT; exercise strict parsing and its diagnostic boundary."""
 
     MISSING_VALUE_DUMP = (
         b"Package Resources:\n"
-        b"    resource 0x7f010003 qfli:string/qfli_toolchain_actions: t=0x03\n"
+        b"    resource 0x7f010003 "
+        b"com.azurekiln.qfli.cpp.toolchain:string/qfli_toolchain_actions: "
+        b"t=0x03 d=0x00000001 (s=0x0008 r=0x00)\n"
     )
     MISSING_VALUE_ERROR = "resource qfli_toolchain_actions declares no compiled value"
 
@@ -976,6 +1212,10 @@ class AaptParseDiagnosticTest(CheckerTestCase):
                     self.aapt, self.release / "synthetic.apk")
             finally:
                 run.assert_called_once()
+                command = run.call_args.args[0]
+                self.assertEqual(command,
+                                 [str(self.aapt), "dump", "--values", "resources",
+                                  str(self.release / "synthetic.apk")])
 
     def test_success_has_no_dump_diagnostic(self) -> None:
         dump = aapt_dump().encode("utf-8")
@@ -1136,11 +1376,12 @@ class SwappedResourceTest(CheckerTestCase):
         # A ``drawable/...`` block between two string blocks must end the first
         # block instead of leaking its literal into the previous string.
         text = aapt_dump().replace(
-            "    spec resource 0x7f010006",
-            "    spec resource 0x7f020000 qfli:drawable/decoy: flags=0x00000000\n"
-            "    resource 0x7f020000 qfli:drawable/decoy: t=0x03 d=0x00000000\n"
-            '      (default) (string8) "decoy"\n'
-            "    spec resource 0x7f010006", 1)
+            '          (string8) "{}"\n',
+            '          (string8) "{}"\n'
+            "        resource 0x7f020000 "
+            "com.azurekiln.qfli.cpp.toolchain:drawable/decoy: "
+            "t=0x03 d=0x00000000 (s=0x0008 r=0x00)\n"
+            '          (string8) "decoy"\n', 1)
         parsed = apk_check.parse_decoded_string_resources(text)
         self.assertEqual(parsed["qfli_toolchain_manifest"]["value"],
                          METADATA["manifest"])
@@ -1376,28 +1617,30 @@ class CliContractTest(CheckerTestCase):
     def test_failure_exit_code_and_report_file(self) -> None:
         apk = self.apk()
         report = self.root / "report.json"
-        with mock.patch.object(apk_check, "decode_apk_resources",
-                               return_value=apk_check.parse_decoded_string_resources(
-                                   self.aapt_text)):
+        completed = apk_check.subprocess.CompletedProcess(
+            [], 0, self.aapt_text.encode("utf-8"), b"")
+        with mock.patch.object(apk_check.subprocess, "run", return_value=completed) as run:
             status = apk_check.main([
                 "--release-root", str(self.release), "--apk", str(apk),
                 "--stage-root", str(self.stage), "--gradle-file", str(self.gradle),
                 "--aapt", str(self.aapt), "--report", str(report),
             ])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0],
+                         [str(self.aapt), "dump", "--values", "resources", str(apk)])
         self.assertEqual(status, 0)
         self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["apk"]["name"],
                          apk.name)
 
     def test_missing_apk_returns_failure(self) -> None:
-        with mock.patch.object(apk_check, "decode_apk_resources",
-                               return_value=apk_check.parse_decoded_string_resources(
-                                   self.aapt_text)):
+        with mock.patch.object(apk_check.subprocess, "run") as run:
             status = apk_check.main([
                 "--release-root", str(self.release),
                 "--apk", str(self.release / "absent.apk"),
                 "--stage-root", str(self.stage), "--gradle-file", str(self.gradle),
                 "--aapt", str(self.aapt),
             ])
+        run.assert_not_called()
         self.assertEqual(status, 1)
 
 
