@@ -142,6 +142,53 @@ def step_lines(log: str, step: dict) -> list[str]:
     return result
 
 
+def upload_step_lines(log: str, step: dict, name: str) -> list[str]:
+    """Bind output to the named upload action, not overlapping API seconds.
+
+    Jobs API step times have whole-second precision. Two adjacent uploads can
+    therefore share both the completion/start second and a digest window.
+    The runner's action configuration group provides the missing boundary.
+    Keep the API interval as an independent check on the selected transaction.
+    """
+    start = datetime.fromisoformat(step["started_at"].replace("Z", "+00:00"))
+    end = datetime.fromisoformat(step["completed_at"].replace("Z", "+00:00")) + timedelta(seconds=1)
+    rows = []
+    for line in log.splitlines():
+        stamp, separator, text = line.partition(" ")
+        if not separator:
+            continue
+        try:
+            observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if observed.tzinfo is not None:
+            rows.append((observed, text))
+    groups = [index for index, (_, text) in enumerate(rows) if text.startswith("##[group]")]
+    selected = []
+    for position, begin in enumerate(groups):
+        stamp, header = rows[begin]
+        if re.fullmatch(r"##\[group\]Run actions/upload-artifact@[0-9a-f]{40}", header) is None:
+            continue
+        limit = groups[position + 1] if position + 1 < len(groups) else len(rows)
+        closed = [index for index in range(begin + 1, limit) if rows[index][1] == "##[endgroup]"]
+        require(len(closed) == 1, "upload action configuration group is malformed")
+        configuration = [text for _, text in rows[begin + 1:closed[0]]]
+        names = [line[len("  name: "):] for line in configuration if line.startswith("  name: ")]
+        if name not in names:
+            continue
+        require(names == [name] and configuration.count("with:") == 1,
+                "upload action artifact name is ambiguous")
+        require(start <= stamp < end, "named upload action is outside authenticated step")
+        output = rows[closed[0] + 1:limit]
+        # Lines after the action may describe the next step without a group.
+        # Only the named action's authenticated timestamp interval is retained;
+        # the following group has already ended this transaction exactly.
+        selected.append([text for observed, text in output if start <= observed < end])
+    require(len(selected) == 1 and bool(selected[0]),
+            "authenticated log lacks one named upload action transaction")
+    return selected[0]
+
+
 def authenticate_log(log: str, job: dict, abi: str, checkout: str) -> dict:
     checkout_steps = [step for step in job.get("steps", []) if
                       step.get("name", "").startswith("Run actions/checkout@")]
@@ -153,8 +200,8 @@ def authenticate_log(log: str, job: dict, abi: str, checkout: str) -> dict:
         if re.fullmatch(r"\[command\].*[/\\]git log -1 --format=%H", line):
             observed.append(checkout_lines[index + 1])
     require(observed == [checkout], "producer checkout log differs from actual hosted checkout")
-    lines = step_lines(log, successful_step(job, "Upload native package"))
     name = f"qfli-native-android-{abi}"
+    lines = upload_step_lines(log, successful_step(job, "Upload native package"), name)
     final, complete, digests = [], [], []
     for line in lines:
         match = re.fullmatch(r"Artifact " + re.escape(name) +

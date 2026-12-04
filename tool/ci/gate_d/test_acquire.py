@@ -40,6 +40,10 @@ def job_log(abi="x86_64", checkout=SOURCE):
     name = "qfli-native-android-" + abi
     return (f"2026-12-04T00:00:01.0000000Z [command]/usr/bin/git log -1 --format=%H\n"
             f"2026-12-04T00:00:01.0001000Z {checkout}\n"
+            f"2026-12-04T00:03:00.1000000Z ##[group]Run actions/upload-artifact@{'c' * 40}\n"
+            f"2026-12-04T00:03:00.1001000Z with:\n"
+            f"2026-12-04T00:03:00.1002000Z   name: {name}\n"
+            f"2026-12-04T00:03:00.1003000Z ##[endgroup]\n"
             f"2026-12-04T00:03:01Z SHA256 digest of uploaded artifact is {'b' * 64}\n"
             f"2026-12-04T00:03:02Z Artifact {name} successfully finalized. Artifact ID 55\n"
             f"2026-12-04T00:03:03Z Artifact {name} has been successfully uploaded! Final size is 100 bytes. Artifact ID is 55\n")
@@ -92,6 +96,44 @@ class AuthenticationTests(unittest.TestCase):
                 original + original.splitlines()[-1] + "\n",
                 "\n".join(original.splitlines()[:-1])]
         for log in logs:
+            with self.subTest(log=log), self.assertRaises(InputError):
+                acquire.authenticate_log(log, job_record("x86_64", 102), "x86_64", SOURCE)
+
+    def test_adjacent_upload_digest_in_same_api_second_is_not_native_digest(self):
+        job = job_record("x86_64", 102)
+        job["steps"][-1]["completed_at"] = "2026-12-04T00:03:03Z"
+        following = (f"2026-12-04T00:03:03.1884304Z ##[group]Run actions/upload-artifact@{'c' * 40}\n"
+                     "2026-12-04T00:03:03.1884500Z with:\n"
+                     "2026-12-04T00:03:03.1884783Z   name: logs-android-x86_64\n"
+                     "2026-12-04T00:03:03.1885000Z ##[endgroup]\n"
+                     f"2026-12-04T00:03:03.6668689Z SHA256 digest of uploaded artifact is {'d' * 64}\n"
+                     "2026-12-04T00:03:03.7000000Z Artifact logs-android-x86_64 successfully finalized. Artifact ID 56\n")
+        upload = acquire.authenticate_log(job_log() + following, job, "x86_64", SOURCE)
+        self.assertEqual((upload["id"], upload["sha256"]), ("55", "b" * 64))
+
+    def test_previous_upload_digest_in_start_second_is_excluded(self):
+        previous = (f"2026-12-04T00:03:00.0100000Z ##[group]Run actions/upload-artifact@{'c' * 40}\n"
+                    "2026-12-04T00:03:00.0200000Z with:\n"
+                    "2026-12-04T00:03:00.0300000Z   name: previous\n"
+                    "2026-12-04T00:03:00.0400000Z ##[endgroup]\n"
+                    f"2026-12-04T00:03:00.0500000Z SHA256 digest of uploaded artifact is {'d' * 64}\n")
+        original = job_log()
+        lines = original.splitlines(keepends=True)
+        upload = acquire.authenticate_log("".join(lines[:2]) + previous + "".join(lines[2:]),
+                                          job_record("x86_64", 102), "x86_64", SOURCE)
+        self.assertEqual(upload["sha256"], "b" * 64)
+
+    def test_upload_transaction_requires_unique_group_name_digest_and_end(self):
+        original = job_log()
+        rows = original.splitlines(keepends=True)
+        variants = [original.replace("##[endgroup]", "missing-end"),
+                    original.replace("with:\n", "without:\n"),
+                    original.replace("  name: qfli-native", "  name: wrong-qfli-native"),
+                    original + "".join(rows[2:]),
+                    original + f"2026-12-04T00:03:04Z SHA256 digest of uploaded artifact is {'d' * 64}\n",
+                    original.replace(rows[4], rows[4] + rows[4]),
+                    original.replace(rows[2], "")]
+        for log in variants:
             with self.subTest(log=log), self.assertRaises(InputError):
                 acquire.authenticate_log(log, job_record("x86_64", 102), "x86_64", SOURCE)
 
