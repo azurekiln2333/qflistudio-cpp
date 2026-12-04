@@ -29,6 +29,7 @@ Signature-member classification remains separately accepted at
 acquisition and the canonical ZIP adapter remain unadopted. ELF-bearing data
 assets remain rejected pending a reviewed exception; amendment 4 supplies none.
 
-Release shapes remain those adopted in amendment 1. Any future producer
-record uses amendment 4 as its current contract SHA. No source, runtime,
+Release shapes remain those adopted in amendment 1. This receipt records the
+authority before amendment 5; the current pin is in `amendment5-receipt.md`.
+No source, runtime,
 signing, uploader or verifier implementation pin is inferred from this SHA.
