@@ -67,6 +67,20 @@ static bool bounded_field(const char *text, size_t maximum) {
     return length > 0 && length <= maximum;
 }
 
+/* Amendment 4's opaque identifiers are decoded ASCII, not path or token
+ * grammars. The C-string boundary is intentional: callers cannot represent
+ * an embedded NUL through this private API, while every byte before the
+ * terminator must remain in the printable ASCII range. */
+static bool opaque_ascii_id(const char *text) {
+    if (text == NULL) return false;
+    for (size_t i = 0; i < 64u; ++i) {
+        const unsigned char byte = (unsigned char)text[i];
+        if (byte == 0u) return i != 0u;
+        if (byte < 0x21u || byte > 0x7eu) return false;
+    }
+    return text[64] == '\0';
+}
+
 static bool known_code(const char *code) {
     for (size_t i = 0; i < sizeof(k_known_codes) / sizeof(k_known_codes[0]); ++i) {
         if (strcmp(code, k_known_codes[i]) == 0) return true;
@@ -611,7 +625,7 @@ qfli_toolchain_request_status qfli_toolchain_events_write_artifact(
         artifact->abi == NULL || artifact->run_mode == NULL) {
         return QFLI_TOOLCHAIN_REQUEST_INVALID_ARGUMENT;
     }
-    if (!bounded_field(artifact->id, 64u) ||
+    if (!opaque_ascii_id(artifact->id) ||
         !bounded_field(artifact->path, 240u) ||
         !bounded_field(artifact->type, 48u) ||
         !bounded_field(artifact->sha256, 64u) ||

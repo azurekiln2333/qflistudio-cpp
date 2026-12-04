@@ -64,6 +64,10 @@ typedef struct {
 } qfli_toolchain_event_writer;
 
 typedef struct {
+    /* The decoded artifact identifier is opaque ASCII in U+0021-U+007E,
+     * with 1-64 characters. This private API accepts a NUL-terminated C
+     * string, so embedded U+0000 cannot be represented; JSON escaping and
+     * artifact path handling remain independent of the identifier. */
     const char *id;
     const char *path;
     const char *type;

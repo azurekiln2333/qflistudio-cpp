@@ -367,20 +367,67 @@ static int writer_case(const char *name, const char *argument) {
         return 0;
     }
     if (strcmp(name, "artifact-invalid") == 0) {
+        static const char control_id[] = { 'c', 'o', 'n', 't', 'r', 'o', 'l',
+                                           '\x01', '\0' };
+        static const char del_id[] = { 'd', 'e', 'l', '\x7f', '\0' };
+        static const char non_ascii_id[] = { 'c', 'a', 'f', '\xc3', '\xa9', '\0' };
+        char oversized_id[66];
+        memset(oversized_id, 'x', sizeof(oversized_id) - 1u);
+        oversized_id[sizeof(oversized_id) - 1u] = '\0';
+        const char *const invalid_ids[] = {
+            "",
+            "has space",
+            control_id,
+            del_id,
+            non_ascii_id,
+            oversized_id,
+        };
+        for (size_t i = 0; i < sizeof(invalid_ids) / sizeof(invalid_ids[0]); ++i) {
+            const qfli_toolchain_artifact artifact = {
+                invalid_ids[i], "program.so", "native-shared-object", 1u,
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "x86_64", "native-shared-object"
+            };
+            CHECK(qfli_toolchain_events_write_artifact(&writer, &artifact) ==
+                  QFLI_TOOLCHAIN_REQUEST_INVALID_ARGUMENT);
+        }
+        CHECK(qfli_toolchain_events_write_done(&writer, 0, false) ==
+              QFLI_TOOLCHAIN_REQUEST_OK);
+        return 0;
+    }
+    if (strcmp(name, "artifact-max-id") == 0) {
+        char id[65];
+        for (size_t i = 0; i < sizeof(id) - 1u; ++i) {
+            id[i] = i % 2u == 0u ? '"' : '\\';
+        }
+        id[sizeof(id) - 1u] = '\0';
         const qfli_toolchain_artifact artifact = {
-            "", "program.so", "native-shared-object", 1u,
+            id, "program.so", "native-shared-object", 1u,
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "x86_64", "native-shared-object"
         };
         CHECK(qfli_toolchain_events_write_artifact(&writer, &artifact) ==
-              QFLI_TOOLCHAIN_REQUEST_INVALID_ARGUMENT);
+              QFLI_TOOLCHAIN_REQUEST_OK);
+        CHECK(qfli_toolchain_events_write_done(&writer, 0, false) ==
+              QFLI_TOOLCHAIN_REQUEST_OK);
+        return 0;
+    }
+    if (strcmp(name, "artifact-min-id") == 0) {
+        const qfli_toolchain_artifact artifact = {
+            "!", "program.so", "native-shared-object", 1u,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "x86_64", "native-shared-object"
+        };
+        CHECK(qfli_toolchain_events_write_artifact(&writer, &artifact) ==
+              QFLI_TOOLCHAIN_REQUEST_OK);
         CHECK(qfli_toolchain_events_write_done(&writer, 0, false) ==
               QFLI_TOOLCHAIN_REQUEST_OK);
         return 0;
     }
     if (strcmp(name, "artifact") == 0) {
         const qfli_toolchain_artifact artifact = {
-            "program", "nested/quote\"-\xc3\xa9.so", "native-shared-object", 17u,
+            "!#$%&'()*+,-./:;<=>?@[\\]^_{}~\"",
+            "nested/quote\"-\xc3\xa9.so", "native-shared-object", 17u,
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "x86_64", "native-shared-object"
         };

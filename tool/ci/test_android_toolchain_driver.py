@@ -409,8 +409,24 @@ def main() -> int:
                 result = self.invoke("events", "artifact")
                 self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
                 records = self.event_records(result)
+                self.assertEqual(records[1]["artifact"]["id"],
+                                 "!#$%&'()*+,-./:;<=>?@[\\]^_{}~\"")
                 self.assertEqual(records[1]["artifact"]["path"], 'nested/quote"-é.so')
                 self.assertEqual(records[1]["artifact"]["runMode"], "native-shared-object")
+
+            def test_artifact_id_accepts_64_escaped_ascii_characters(self):
+                result = self.invoke("events", "artifact-max-id")
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+                records = self.event_records(result)
+                self.assertEqual(records[1]["artifact"]["id"], '"\\' * 32)
+                self.assertEqual(records[1]["artifact"]["path"], "program.so")
+
+            def test_artifact_id_accepts_one_character(self):
+                result = self.invoke("events", "artifact-min-id")
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+                records = self.event_records(result)
+                self.assertEqual(records[1]["artifact"]["id"], "!")
+                self.assertEqual(records[1]["artifact"]["path"], "program.so")
 
             def test_large_controls_are_escaped_within_bounded_output_chunk(self):
                 result = self.invoke("events", "escaped-chunk")
@@ -451,6 +467,9 @@ def main() -> int:
                         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
                         records = self.event_records(result)
                         self.assertEqual([record["event"] for record in records], ["accepted", "done"])
+                        if mode == "artifact-invalid":
+                            self.assertEqual(records[0]["seq"], 1)
+                            self.assertEqual(records[1]["seq"], 2)
 
             def test_event_aggregate_budget_counts_json_line_terminators(self):
                 probe = self.invoke("events", "budget", str(1024 * 1024))
