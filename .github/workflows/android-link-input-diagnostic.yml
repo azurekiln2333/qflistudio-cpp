@@ -23,13 +23,48 @@ jobs:
     name: Gate D helper contracts
     if: github.event_name == 'pull_request' && github.workflow == 'Android link-input diagnostic'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify isolated diagnostic helper cases
         run: python3 -I -B -m unittest discover -s tool/ci/gate_d -p 'test_*.py' -v
+      - name: Install and verify diagnostic source compilers
+        id: source_tools
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?GitHub-hosted JDK 17 is required}"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'ndk;27.0.12077973' 'platforms;android-36'
+          ndk="$ANDROID_HOME/ndk/27.0.12077973"
+          platform="$ANDROID_HOME/platforms/android-36"
+          grep -Ex 'Pkg\.Revision[[:space:]]*=[[:space:]]*27\.0\.12077973[[:space:]]*' "$ndk/source.properties"
+          grep -Ex 'AndroidVersion\.ApiLevel[[:space:]]*=[[:space:]]*36[[:space:]]*' "$platform/source.properties"
+          test -s "$platform/android.jar"
+          javac_version=$("$JAVA_HOME/bin/javac" -version 2>&1)
+          [[ "$javac_version" == "javac 17."* ]]
+          printf '%s\n' "$javac_version"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+          source_root="$RUNNER_TEMP/gate-d-source-checks"
+          mkdir "$source_root"
+          printf 'JAVA_HOME=%s\nANDROID_NDK_HOME=%s\nGATE_D_SOURCE_CHECK_ROOT=%s\n' \
+            "$JAVA_HOME" "$ndk" "$source_root" >> "$GITHUB_ENV"
+      - name: Compile actual Gate D native sources for both ABIs
+        run: |
+          set -euo pipefail
+          bash native/toolchain/gate_d/build.sh "$ANDROID_NDK_HOME" "$GATE_D_SOURCE_CHECK_ROOT/native"
+      - name: Compile actual diagnostic Java against Android API 36
+        if: ${{ !cancelled() && steps.source_tools.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          classes="$GATE_D_SOURCE_CHECK_ROOT/classes"
+          mkdir "$classes"
+          sources=android/toolchain-diagnostics/src/main/java/com/azurekiln/qfli/cpp/linkdiagnostic
+          "$JAVA_HOME/bin/javac" --release 17 -encoding UTF-8 -proc:none \
+            -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d "$classes" \
+            "$sources/DiagnosticFiles.java" "$sources/GateDInstrumentation.java" \
+            "$sources/InputProfileReader.java" "$sources/TraceEvidence.java"
 
   # Application installers supplies the native packages when it calls this workflow.
   # A standalone dispatch builds fresh inputs in its own run and attempt.
