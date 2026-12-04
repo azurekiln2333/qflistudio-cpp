@@ -117,6 +117,41 @@ The OHOS bundle name remains `com.azurekiln.qfli.cpp`, and this repository keeps
 The capability audit separates current cloud results from historical Android and OHOS device tests.
 It also records the open iOS simulator/device and macOS sandbox checks.
 
+## Cross-app diagnostics and current acceptance
+
+The [Gate D workflow](../.github/workflows/android-link-input-diagnostic.yml)
+builds a separate debug/test application from fresh native outputs of the same
+run and attempt. It binds the actual checkout, producer job IDs, upload IDs,
+archive digests and original/staged/APK bytes. Direct PR checks run the helper
+regressions. The application workflow runs package and device diagnostics.
+
+The installed diagnostic covers x86_64 API 29 with observed 4096-byte pages
+and API 35 or later with observed 16384-byte pages. ARM64 evidence is static.
+The app launches its own baseline and mapped probes. The runner only reads
+private receipts with `run-as`; shell-origin execution supplies no device proof.
+
+The current native tracer observes syscalls, descendants, executable changes
+and file mappings, but does not establish complete loader observation. It emits
+`coverage.load=false` and `complete=false`. Device verification therefore remains
+inconclusive unless it detects a concrete failure; neither outcome is a Gate D
+pass. Raw trace retention is bounded at 128 MiB and semantic parsing at 32 MiB.
+An interrupted instrumentation run still retrieves its saved checkpoint and
+evidence, including when the terminal log is empty.
+
+Historical source `a44aeacb88392dd0159f32dd6ac2b867412cc5b4` passed the actual
+Linux NAPI lifecycle regression in run `47344381842`, job `145085948334`,
+completed `2026-12-04T14:51:37Z`. Its Android synthetic APK job `145084842773`
+also passed after removing unused generated R bytecode through R8. The parent
+run was cancelled by a later push, so these are individual job receipts.
+
+Production OHOS grant publication remains unsupported until the owners supply
+ordinary-app revocation, the original independent 900000 ms deadline and
+restart/epoch-loss recovery. Next UID gates and release implementation receipts
+remain separate requirements. No diagnostic result adopts a `linkOnly` schema
+or relaxes the existing rejection of ELF-bearing extension assets.
+Read the [exact implementation handoff](../.trellis/tasks/12-03-cross-app-toolchains/research/gate-d-implementation-handoff.md)
+for immutable owner receipts, schemas and hosted acceptance commands.
+
 ## Third-party components
 
 QFLIForge uses the [GNU GPL v3.0](../LICENSE).

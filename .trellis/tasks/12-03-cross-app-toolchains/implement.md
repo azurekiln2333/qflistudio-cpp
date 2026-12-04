@@ -139,3 +139,24 @@ all acceptance gates before merge and branch/worktree closure.
 - Next `411f0712f1bd5eba79936657930f18ca1ade1b2e` authorizes isolated Gate D
   diagnostic planning only. A5 no-ELF-assets rejection and missing NextUID gates
   remain unchanged; no proposed linkOnly schema is adopted.
+
+### Isolated diagnostic integration checkpoint
+
+- Android native-only extension R8 correction `a44aeac` passed synthetic APK
+  job `145084842773` in run `47344381842`. That run also passed the cold Linux
+  actual-worker NAPI job `145085948334` at `2026-12-04T14:51:37Z`. The parent
+  was cancelled by a later push. These are bounded historical job receipts.
+- Gate D source layers are committed as `f138b7c` (native), `25e271c`
+  (acquisition/inventory), `882fd52` (staging/app), `c5f4e0c` (device evidence)
+  and `a00142b` (hosted workflow). Each layer passed independent source review.
+  Helper, native build, package and D1/D2 execution require hosted acceptance.
+- Direct PR execution covers the isolated helper regressions. Application
+  execution supplies current native packages for strict same-attempt acquisition,
+  then packages the app and invokes ordinary-app D1/D2 probes. Interrupted
+  instrumentation still recovers saved evidence, including empty terminal logs.
+- The current tracer does not observe every dynamic-loader request. Its load
+  coverage and completeness remain false. Device inconclusive/failed results
+  fail the workflow and retain evidence. They cannot establish Gate D or Gate N.
+- `research/gate-d-implementation-handoff.md` records exact owner revisions,
+  schemas, source responsibilities and limits. Production OHOS grant publication,
+  A5 ELF rejection and missing external acceptance gates are unchanged.

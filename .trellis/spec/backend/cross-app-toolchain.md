@@ -109,3 +109,35 @@ the independent interpreter, entry and alignment gates.
 Wrong: abort all cleanup when one procfs read fails, then wait indefinitely.
 Correct: terminate known children, preserve partial discovery, use bounded
 WNOHANG reaping and propagate incomplete cleanup.
+
+## 8. Isolated Gate D diagnostic evidence
+
+- Keep diagnostics under `native/toolchain/gate_d`, `tool/ci/gate_d` and
+  `android/toolchain-diagnostics`. They do not change the production driver,
+  A5 asset policy, candidate schema or release eligibility.
+- Bind the actual checkout separately from the GitHub run API head. A PR
+  merge checkout, native producer jobs and referenced reusable workflow must
+  agree. Acquire only the exact artifact IDs reported by successful producer
+  upload steps in the current attempt. Verify digest, length and inventory.
+- Retain original resource ZIP/profile bytes. Each ABI packages four original
+  native files, five byte-preserved CRT/stub inputs and three diagnostic PIEs.
+  The baseline remains `libqfli_toolchain.so`; only the mapped variant accepts
+  the five confined symlinks. Staging and APK verification remain independent.
+- Launch wrappers from ordinary app instrumentation, never through `run-as`
+  or `adb shell`. D1 requires API 29/4096-byte pages; D2 requires API 35+ and
+  observed 16384-byte pages. Both device profiles execute x86_64 only.
+- Treat incomplete observation separately from an observed unsafe operation.
+  The current writer cannot establish comprehensive loader coverage, so
+  `coverage.load` and `complete` stay false. Empty, denied or truncated traces
+  cannot pass. Preserve observed failures and incomplete cleanup.
+- Retain raw traces up to 128 MiB independently of the 32 MiB semantic parse
+  limit. Stream complete input profiles up to 512 MiB. Exceeding semantic
+  limits retains raw evidence and yields inconclusive status.
+- Read saved app checkpoints even if instrumentation emits no RESULT bundle
+  or its terminal log is empty. Copy logs to a distinct evidence path; keep
+  nonempty requirements for APK inputs. Test this through the real verifier
+  entrypoint with only the adb readback boundary replaced.
+
+Hosted helper regressions live in `tool/ci/gate_d/test_*.py`. The isolated
+workflow runs them before packaging. Its D1/D2 jobs retain receipts on failure
+and require complete evidence for success; no placeholder success is allowed.
