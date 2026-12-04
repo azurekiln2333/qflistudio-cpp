@@ -80,7 +80,9 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            // AGP generates R classes for manifest metadata even with no Java sources.
+            // Shrink those unused classes so this native-only APK ships without DEX.
+            isMinifyEnabled = true
             isShrinkResources = false
             signingConfig = null
         }
