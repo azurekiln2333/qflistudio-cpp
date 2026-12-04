@@ -15,6 +15,9 @@
 #ifndef QFLI_FIXTURE_HOST_CC
 #define QFLI_FIXTURE_HOST_CC "/usr/bin/gcc"
 #endif
+#ifndef QFLI_FIXTURE_HOST_TOOL_PREFIX
+#define QFLI_FIXTURE_HOST_TOOL_PREFIX "/usr/bin/"
+#endif
 
 #if QFLI_FIXTURE_ROLE != 4
 static void record_invocation(int argc, char **argv) {
@@ -93,12 +96,14 @@ static int invoke_host_compiler(const char *source, const char *object,
         dprintf(STDERR_FILENO, "fixture-host-compiler-child pid=%ld pgid=%ld\n",
                 (long)getpid(), (long)getpgrp());
         if (link) {
-            char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC, "-shared",
+            char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC,
+                "-B", (char *)QFLI_FIXTURE_HOST_TOOL_PREFIX, "-shared",
                 "-Wl,-z,defs", "-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
                 (char *)object, "-o", (char *)output, NULL};
             execv(QFLI_FIXTURE_HOST_CC, arguments);
         } else {
-            char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC, "-std=gnu17",
+            char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC,
+                "-B", (char *)QFLI_FIXTURE_HOST_TOOL_PREFIX, "-std=gnu17",
                 "-fPIC", "-c", (char *)source, "-o", (char *)output, NULL};
             execv(QFLI_FIXTURE_HOST_CC, arguments);
         }
@@ -161,7 +166,8 @@ static int invoke_host_linker(const char *object, const char *output) {
     if (child == 0) {
         dprintf(STDERR_FILENO, "fixture-host-linker-child pid=%ld pgid=%ld\n",
                 (long)getpid(), (long)getpgrp());
-        char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC, "-shared",
+        char *const arguments[] = {(char *)QFLI_FIXTURE_HOST_CC,
+            "-B", (char *)QFLI_FIXTURE_HOST_TOOL_PREFIX, "-shared",
             "-Wl,-z,defs", "-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
             (char *)object, "-o", (char *)output, NULL};
         execv(QFLI_FIXTURE_HOST_CC, arguments);

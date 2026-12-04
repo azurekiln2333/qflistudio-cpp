@@ -276,11 +276,23 @@ def _compile_host_inputs(directory: Path) -> Path:
         raise FileNotFoundError("required hosted host compiler gcc is not available")
     gcc = str(Path(gcc).resolve())
 
+    # The driver deliberately excludes host tools from PATH. Pin GCC's
+    # transitive assembler/linker lookup to this fixture-only -B directory.
+    host_tools = directory / "fixture-host-tools"
+    host_tools.mkdir(mode=0o700)
+    for name in ("as", "ld"):
+        tool = shutil.which(name)
+        if tool is None:
+            raise FileNotFoundError(f"required hosted host tool {name} is not available")
+        (host_tools / name).symlink_to(Path(tool).resolve(strict=True))
+
     native = directory / "native-template"
     native.mkdir(mode=0o700)
     host_compiler_header = directory / "fixture-host-compiler.h"
     host_compiler_header.write_text(
-        f"#define QFLI_FIXTURE_HOST_CC {json.dumps(gcc)}\n", encoding="ascii"
+        f"#define QFLI_FIXTURE_HOST_CC {json.dumps(gcc)}\n"
+        f"#define QFLI_FIXTURE_HOST_TOOL_PREFIX {json.dumps(str(host_tools) + '/')}\n",
+        encoding="ascii",
     )
     pie_flags = [
         "-fPIE",
