@@ -139,6 +139,8 @@ actual application process before changing the capability declaration.
   newer and matched apt `nodejs`/`libnode-dev`. Run the regression as the
   ordinary runner UID; its permission-induced cleanup failure is intentional.
 - Keep downloads, sources, build trees and evidence below `RUNNER_TEMP`.
+  Initialize these paths in a runner step and export them through `GITHUB_ENV`;
+  `runner.temp` is unavailable in job-level `env` expressions.
   Extract only selected LLVM source projects and WASI resource directories.
   Build compiler then runtime with parallelism two. Do not reclaim space by
   deleting preinstalled SDKs or assume a prior host cache exists.

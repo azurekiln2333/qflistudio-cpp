@@ -98,13 +98,17 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: read
-    env:
-      QFLI_HOST_ROOT: ${{ runner.temp }}/qfli-portable-host
-      QFLI_HOST_DEPS: ${{ runner.temp }}/qfli-portable-host/deps
-      QFLI_HOST_EVIDENCE: ${{ runner.temp }}/qfli-portable-host/evidence
-      QFLI_COMPILER_BUILD: ${{ runner.temp }}/qfli-portable-host/compiler
-      QFLI_RUNTIME_BUILD: ${{ runner.temp }}/qfli-portable-host/runtime
     steps:
+      - name: Initialize runner-owned host paths
+        run: |
+          set -euo pipefail
+          {
+            echo "QFLI_HOST_ROOT=$RUNNER_TEMP/qfli-portable-host"
+            echo "QFLI_HOST_DEPS=$RUNNER_TEMP/qfli-portable-host/deps"
+            echo "QFLI_HOST_EVIDENCE=$RUNNER_TEMP/qfli-portable-host/evidence"
+            echo "QFLI_COMPILER_BUILD=$RUNNER_TEMP/qfli-portable-host/compiler"
+            echo "QFLI_RUNTIME_BUILD=$RUNNER_TEMP/qfli-portable-host/runtime"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
