@@ -957,6 +957,133 @@ class StagedResourceFailureTest(CheckerTestCase):
             apk_check.parse_decoded_string_resources(text)
 
 
+class AaptParseDiagnosticTest(CheckerTestCase):
+    """Mock only AAPT; exercise the unchanged parser and its failure boundary."""
+
+    MISSING_VALUE_DUMP = (
+        b"Package Resources:\n"
+        b"    resource 0x7f010003 qfli:string/qfli_toolchain_actions: t=0x03\n"
+    )
+    MISSING_VALUE_ERROR = "resource qfli_toolchain_actions declares no compiled value"
+
+    def decode(self, stdout: bytes, *, returncode: int = 0,
+               stderr: bytes = b"") -> dict:
+        completed = apk_check.subprocess.CompletedProcess(
+            [], returncode, stdout, stderr)
+        with mock.patch.object(apk_check.subprocess, "run", return_value=completed) as run:
+            try:
+                return apk_check.decode_apk_resources(
+                    self.aapt, self.release / "synthetic.apk")
+            finally:
+                run.assert_called_once()
+
+    def test_success_has_no_dump_diagnostic(self) -> None:
+        dump = aapt_dump().encode("utf-8")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            decoded = self.decode(dump)
+        self.assertEqual(decoded, {
+            name: {"id": resource_id_for(apk_check.MANIFEST_KEY_FOR_RESOURCE[key]),
+                   "value": METADATA[key]}
+            for key, name in apk_check.STRING_RESOURCES
+        })
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(stdout.getvalue(), "")
+
+    def test_missing_value_keeps_error_and_quotes_dump_controls(self) -> None:
+        dump = (self.MISSING_VALUE_DUMP + b"\x1b[31m\r\n::error::synthetic\x00"
+                + "雪\u2028".encode("utf-8"))
+        with self.assertRaises(apk_check.ApkCheckError) as raised:
+            self.decode(dump)
+        message = str(raised.exception)
+        original, diagnostic = message.split("\n", 1)
+        self.assertEqual(original, self.MISSING_VALUE_ERROR)
+        self.assertIsInstance(raised.exception.__cause__, apk_check.ApkCheckError)
+        self.assertEqual(str(raised.exception.__cause__), original)
+        self.assertEqual(diagnostic,
+                         f"aapt dump resources stdout excerpt ({len(dump)}/{len(dump)} bytes): "
+                         + json.dumps(dump.decode("utf-8"), ensure_ascii=True))
+        self.assertEqual(message.count("\n"), 1)
+        for control in ("\x1b", "\r", "\x00", "\u2028"):
+            self.assertNotIn(control, message)
+
+    def test_dump_excerpt_is_bounded_and_marks_only_truncated_output(self) -> None:
+        limit = apk_check.MAX_AAPT_DIAGNOSTIC_BYTES
+        prefix = self.MISSING_VALUE_DUMP.ljust(limit, b"\x01")
+        for tail in (b"", b"OMITTED_TAIL"):
+            with self.subTest(truncated=bool(tail)):
+                dump = prefix + tail
+                with self.assertRaises(apk_check.ApkCheckError) as raised:
+                    self.decode(dump)
+                message = str(raised.exception)
+                marker = "; truncated" if tail else ""
+                self.assertEqual(
+                    message,
+                    self.MISSING_VALUE_ERROR
+                    + f"\naapt dump resources stdout excerpt ({limit}/{len(dump)} bytes{marker}): "
+                    + json.dumps(prefix.decode("utf-8"), ensure_ascii=True))
+                self.assertLessEqual(len(message.encode("utf-8")), 6 * limit + 256)
+                self.assertNotIn("OMITTED_TAIL", message)
+
+    def test_excerpt_truncation_inside_utf8_does_not_mask_parse_error(self) -> None:
+        limit = apk_check.MAX_AAPT_DIAGNOSTIC_BYTES
+        dump = self.MISSING_VALUE_DUMP.ljust(limit - 1, b" ") + "雪".encode("utf-8")
+        with self.assertRaises(apk_check.ApkCheckError) as raised:
+            self.decode(dump)
+        message = str(raised.exception)
+        self.assertTrue(message.startswith(self.MISSING_VALUE_ERROR + "\n"))
+        self.assertIn(f"({limit}/{len(dump)} bytes; truncated)", message)
+        quoted = message.split(": ", 1)[1]
+        self.assertEqual(json.loads(quoted), dump[:limit].decode("utf-8", "replace"))
+
+    def test_conflicting_values_still_fail_with_dump_diagnostic(self) -> None:
+        dump = (aapt_dump() + aapt_dump(override={"language": "cpp2"})).encode("utf-8")
+        with self.assertRaisesRegex(apk_check.ApkCheckError,
+                                    "conflicting decoded values") as raised:
+            self.decode(dump)
+        self.assertIn("\naapt dump resources stdout excerpt ", str(raised.exception))
+        self.assertIsInstance(raised.exception.__cause__, apk_check.ApkCheckError)
+
+    def test_nonzero_exit_does_not_add_parse_diagnostic(self) -> None:
+        with self.assertRaises(apk_check.ApkCheckError) as raised:
+            self.decode(self.MISSING_VALUE_DUMP, returncode=1, stderr=b"synthetic failure")
+        self.assertEqual(str(raised.exception),
+                         "aapt dump resources failed: synthetic failure")
+
+    def test_invalid_utf8_does_not_add_parse_diagnostic(self) -> None:
+        with self.assertRaises(apk_check.ApkCheckError) as raised:
+            self.decode(self.MISSING_VALUE_DUMP + b"\xff")
+        self.assertEqual(str(raised.exception), "aapt output is not UTF-8")
+
+    def test_output_limit_is_checked_before_parse_diagnostic(self) -> None:
+        limit = len(self.MISSING_VALUE_DUMP) - 1
+        with mock.patch.object(apk_check, "MAX_AAPT_OUTPUT_BYTES", limit), \
+                self.assertRaises(apk_check.ApkCheckError) as raised:
+            self.decode(self.MISSING_VALUE_DUMP)
+        self.assertEqual(str(raised.exception), f"aapt output exceeds {limit} bytes")
+
+    def test_cli_parse_failure_emits_diagnostic_without_success_report(self) -> None:
+        apk = self.apk()
+        report = self.root / "report.json"
+        completed = apk_check.subprocess.CompletedProcess(
+            [], 0, self.MISSING_VALUE_DUMP, b"")
+        with mock.patch.object(apk_check.subprocess, "run", return_value=completed) as run, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            status = apk_check.main([
+                "--release-root", str(self.release), "--apk", str(apk),
+                "--stage-root", str(self.stage), "--gradle-file", str(self.gradle),
+                "--aapt", str(self.aapt), "--report", str(report),
+            ])
+        run.assert_called_once()
+        self.assertEqual(status, 1)
+        self.assertFalse(report.exists())
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertTrue(stderr.getvalue().startswith(
+            "check-android-extension-apk: " + self.MISSING_VALUE_ERROR + "\n"))
+        self.assertIn("aapt dump resources stdout excerpt ", stderr.getvalue())
+
+
 class SwappedResourceTest(CheckerTestCase):
     """A manifest may not alias one metadata key to another key's resource."""
 

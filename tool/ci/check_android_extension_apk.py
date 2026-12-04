@@ -102,6 +102,7 @@ MAX_STAGED_JSON_BYTES = 1024 * 1024
 MAX_STAGED_XML_BYTES = 64 * 1024
 MAX_GRADLE_BYTES = 256 * 1024
 MAX_AAPT_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_AAPT_DIAGNOSTIC_BYTES = 4 * 1024
 MAX_RESOURCE_BYTES = 16 * 1024
 MAX_RESOURCE_TOTAL_BYTES = 32 * 1024
 AAPT_TIMEOUT_SECONDS = 300
@@ -1084,7 +1085,18 @@ def decode_apk_resources(aapt: Path, apk: Path) -> dict:
         text = completed.stdout.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ApkCheckError("aapt output is not UTF-8") from error
-    return parse_decoded_string_resources(text)
+    try:
+        return parse_decoded_string_resources(text)
+    except ApkCheckError as error:
+        # Keep the parser fail-closed. Quote only a bounded stdout prefix so
+        # hosted logs reveal the dump shape without emitting raw control lines.
+        prefix = completed.stdout[:MAX_AAPT_DIAGNOSTIC_BYTES]
+        excerpt = json.dumps(prefix.decode("utf-8", "replace"), ensure_ascii=True)
+        truncated = "; truncated" if len(prefix) < len(completed.stdout) else ""
+        raise ApkCheckError(
+            f"{error}\naapt dump resources stdout excerpt "
+            f"({len(prefix)}/{len(completed.stdout)} bytes{truncated}): {excerpt}"
+        ) from error
 
 
 def check_extension_apk(apk: Path, release_root: Path, stage_root: Path,

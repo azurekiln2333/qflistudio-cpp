@@ -1,7 +1,8 @@
 # Hosted APK verifier handoff
 
-Status: **source corrections complete; hosted tests pending.**
-Completion owner: bound_staging_archives. Updated this receipt.
+Status: **bounded AAPT parse-failure diagnostics ready; hosted rerun pending.**
+Current owner: fresh APK verifier implementation assignment on December 4, 2026.
+Earlier fixture corrections were completed by bound_staging_archives.
 
 - `tool/ci/check_android_extension_apk.py`
 - `tool/ci/test_android_extension_apk.py`
@@ -143,12 +144,90 @@ and invalid JSON in the Unicode fixture. These source corrections address the
 recorded causes. They have not been executed locally; the coordinator owns the
 next hosted run and result.
 
+## December 4 diagnostic-only handoff
+
+### Observed hosted failure
+
+Read-only GitHub API and hosted log inspection confirmed:
+
+- Repository: `azurekiln2333/qflistudio-cpp`.
+- Run `47194519137`, attempt `1`, source
+  `570d159e6ea770f9bbcee82def96efa5971a8d6e`, conclusion `failure`.
+- Job `144584781531`, `Android toolchain extension synthetic Gradle smoke`,
+  conclusion `failure`. Build Tools `36.0.0` were selected.
+- `:validateToolchainInputs` succeeded at `2026-12-03T21:06:56Z`.
+  `:assembleRelease` succeeded at `2026-12-03T21:07:14Z` with
+  `44 actionable tasks: 44 executed`.
+- At `2026-12-03T21:07:15Z`, the package checker printed exactly
+  `check-android-extension-apk: resource qfli_toolchain_actions declares no compiled value`
+  and exited `1`. The log contains no resource dump. This establishes a
+  checker parse failure, not why the compiled value was not collected.
+- The same run's Python helper job `144568785752` succeeded and logged
+  `Ran 288 tests` / `OK`. This is historical evidence for that source, not
+  execution of the new diagnostic tests or a green overall run.
+
+Evidence was read using `gh api` for the run/job records and
+`gh run view 47194519137 --repo azurekiln2333/qflistudio-cpp --job
+144584781531 --log-failed`. No APK, build artifact, SDK or cache was downloaded
+by this worker. No local parser, test, lint, build or executable validation ran.
+
+### Smallest correction and preserved checks
+
+Only `decode_apk_resources` now catches an `ApkCheckError` raised by
+`parse_decoded_string_resources`. It rethrows that failure with the original
+message first, retaining the exception cause, and appends one labelled,
+ASCII JSON-quoted stdout excerpt. It never returns fallback values or success.
+
+- `MAX_AAPT_DIAGNOSTIC_BYTES` limits the excerpt to the first `4096` raw
+  stdout bytes. The label reports included/total byte counts and states
+  `truncated` only when bytes were omitted.
+- JSON quoting escapes newlines, CR, terminal escapes, NUL and non-ASCII
+  characters. Dump contents cannot emit raw additional log-command lines.
+  Escaping can expand the excerpt to at most `6 * 4096 + 2` ASCII bytes,
+  excluding the fixed label and unchanged original parser error.
+- A prefix cut inside UTF-8 is decoded with replacement for diagnostics only.
+  Full stdout still passes the existing strict UTF-8 check first.
+- Successful parsing stays silent. Nonzero AAPT exit, full-output byte limit
+  and invalid UTF-8 errors keep their existing behavior without an excerpt.
+- AAPT runs once with the same arguments, timeout and environment. No version
+  probe, second dump, file emission, parser retry or alternate grammar was added.
+- Resource declaration grammar, quoted-literal decoding, ids, missing-value
+  rejection and cross-configuration equality are unchanged. All seven values,
+  staged equality, manifest-reference binding and actions/commands JSON checks
+  remain unchanged. Manifest, unsigned, ABI, asset and SHA-256 checks are intact.
+- No Gradle, workflow, smoke runner, stager or other shared-worktree file was
+  edited. No Git mutation was performed. The initial owned paths were clean;
+  the inspected worktree HEAD was `30bcab05c10af2ef77c1509238dd2e747dc5c66c`.
+
+### Added synthetic coverage
+
+`AaptParseDiagnosticTest` adds nine test methods. The AAPT subprocess is mocked;
+resource parsing and the CLI error path use their real implementations:
+
+1. Successful decoding retains all seven exact values/ids and emits no output.
+2. Missing `actions` value retains the original error/cause and escapes controls.
+3. Exact-limit and over-limit dumps obey the byte cap and truncation marker,
+   including worst-case control-character escaping and an omitted tail sentinel.
+4. A UTF-8 split at the excerpt boundary cannot mask the parser failure.
+5. Conflicting values still fail, now with the bounded diagnostic attached.
+6. Nonzero AAPT exit keeps its prior error without a parse diagnostic.
+7. Invalid full-output UTF-8 keeps its prior error without a parse diagnostic.
+8. The full-output limit fails before parsing or adding an excerpt.
+9. CLI parse failure returns `1`, writes stderr and creates no success report.
+
+Source read-back and scoped Git diff inspection completed. The existing parser
+and every existing test are unchanged. The coordinator owns the next hosted
+helper-test and synthetic Gradle smoke run. Hosted-only focused command:
+`python3 -I -B tool/ci/test_android_extension_apk.py -v`.
+If the smoke job still fails, inspect its new excerpt before proposing any
+parser or producer change. The new diagnostics have no hosted result yet.
+
 ## Explicit limits
 
-- Production claim: none yet. Hosted run 47058484171 executed the verifier
-  tests and failed; this correction has no green hosted validation yet.
-  The coordinator owns the next hosted run; p9 still has to invoke the CLI
-  from the Gradle toolchain job.
+- Production claim: none. Run `47194519137` passed 288 Python helper tests at
+  its exact source but failed the synthetic Gradle package checker after
+  assembly. The new diagnostic-only change and its nine tests await a hosted
+  rerun owned by the coordinator.
 - All staged payload data is hashed; the JSON capability/manifest schema stays
   owned by Core and staging. This validator compares documents, not semantics.
 - `decode_apk_resources` shells out to the caller-supplied `aapt`; no APK is
@@ -156,6 +235,6 @@ next hosted run and result.
 - 16 KiB ELF/ZIP alignment, PIE runtime behaviour and Next-UID execution remain
   with the staging, ZIP and Next reusable gates. This validator asserts none of
   them, and no Core generator, final upload or real driver claim is made.
-- Real AAPT output shape is unverified until a hosted run; the parser is
-  deliberately layout-tolerant and rejects conflicting decodes instead of
-  guessing.
+- The real AAPT dump shape remains unavailable in the inspected failed log.
+  The next hosted failure will expose only its bounded prefix. The parser
+  remains layout-tolerant and rejects conflicting decodes instead of guessing.
