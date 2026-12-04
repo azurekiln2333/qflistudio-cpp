@@ -185,6 +185,30 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
 
 ### Private interop ownership
 
+- `createOhosReceiverRuntime(ports)` exposes Core's synchronous `startRuntime`.
+  Its ports require the shared cache directory, monotonic clock, SHA-256,
+  `prepareToolchain(control)` and explicit retryable
+  `releasePreparation(control): Promise<boolean>`. The optional native port is
+  an injected test seam; production defaults to the actual NAPI module.
+- Validate the source entry, empty options, binding and finite-input policy
+  before admission. Copy stdin and argv, reserve natively before preparation,
+  then defer preparation, launch and publication until the handle returns.
+  Every continuation uses the original deadline and a latched stop reason.
+- A native worker can release its reservation on verified teardown. Therefore
+  preparation-owned temporary cleanup must finish before native dispatch.
+  Stop awaits actual preparation, native work and artifact publication to
+  settle. Failed cleanup retains ownership and permits a real retry.
+- Copy complete native WASI bytes into the Core artifact descriptor and await
+  `publishArtifacts` before successful compile completion. Grant failure is a
+  failure; an injected grant fixture establishes no ordinary-app OS grant.
+- Editor run, analysis and terminal reserve the same backend before preparing
+  resources. Preserve existing channel errors/events and uncontended behavior.
+  Retain the active owner after failed cleanup; never infer ownership release
+  from the Flutter event sink or an attempted cancellation.
+- Keep the private adapter unrooted until actual Ability, staging, identity,
+  clock and grant ports satisfy the owner contract. No-op revoke, file deletion
+  or input-FD close cannot establish producer-scoped OS revocation.
+
 - Reserve the application's shared cache directory before asynchronous resource
   preparation. The native owner and a nonblocking directory-FD `flock` exclude
   other Ability runtimes/processes using that directory. Bind its device/inode
