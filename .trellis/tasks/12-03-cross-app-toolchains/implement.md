@@ -80,8 +80,11 @@ source/package checks do not establish release or Next-UID acceptance.
 - Core source acceptance is delivered at
   `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, with owner receipt
   `0fff0893c8faee2d2a6f72d5c703d5d9acdbe74a`. The coordinator read its exact
-  API/receipt blobs. This authorizes no dependency pin wave; CPP integration
-  remains unimplemented. See `research/release-gate-handoff.md`.
+  API/receipt blobs. A subsequent explicit owner decision authorizes CPP-only
+  pin advancement and hosted source sync/canonicalizer at that exact source.
+  Other repositories' dependency pins are outside this authorization. The final
+  archived Core receipt is `d45a0415`, blob
+  `5da314cd7c215c78ec9eb5e05e557833b28ea54f`; it is not the implementation pin.
 - Next retained the no-ELF data rule. `research/elf-data-decision.md` records
   the CPP producer investigation and required link-only dependency decisions.
   Historical ZIPs remain ineligible. No CRT wrapping, stub relocation or
@@ -91,8 +94,48 @@ source/package checks do not establish release or Next-UID acceptance.
   accepted harness, reusable gate, uploader/verifier or API29/real-16-KiB
   app-origin runtime receipt. Candidate/gate/promotion wiring stays pending.
 
-Remaining order: finish the AAPT correction and exact-head source/package
-CI; receive the link-only dependency model and implement a complete eligible
-producer; coordinate Core integration without an unauthorized dependency wave;
+Remaining order: complete the corrected AAPT exact-head source/package CI;
+integrate and validate the approved CPP Core pin/native/ArkTS changes;
+run the separately authorized isolated Gate D diagnostics, then receive the
+link-only dependency decision before implementing an eligible producer;
 receive and integrate the actual Next/release implementation pins; then run
 all acceptance gates before merge and branch/worktree closure.
+
+### Current source and ownership checkpoint
+
+- `58cb739` contains the reviewed strict AAPT1 `dump --values resources` fix.
+  At `befb34a`, helper job `144917637182` passed 323 tests and driver job
+  `144917773600` passed 58 utility and 34 process tests in run `47296546674`.
+  APK smoke `144917773586` failed Maven HTTP429 before assembly. The parent
+  eventually cancelled on a successor push; cancelled mobile jobs are not passes.
+- `4b01e5dd8b59f0bc643d7862269cf834f3dd0d6a` commits p6's private native
+  interop lifecycle, real-worker regression source and code-spec. Independent
+  read-only review passed after two race reports were retracted upon tracing
+  strong-reference and launched-lease fences. Hosted execution is still required.
+- `01183526d47731a063be1ebccd723aab3efb7332` commits the independently
+  reviewed runtime adapter, editor reservation changes and CJS suite.
+  The suite's `beforeExit` guard fails if its async tests never settle.
+- `562c3a29dd553c3e16652ab75b3af401b72aaff3` advances CPP's Core pin and
+  adds hosted source provenance, real SDK compilation and canonicalizer gates.
+  Application `47335465023` attempt 1 passed Python job `145049759768`
+  and actionlint `145049760295`; these results cover the first two checks only.
+- At `2f0125e`, Application `47327954125` attempt 1, smoke job `145024398210`,
+  assembled the release APK in 19 seconds. The strict package checker then
+  rejected its DEX entry. This failure occurred after dependency resolution.
+  Portable host job `145026049825` verified and extracted its dependencies.
+  A newer PR run cancelled the library build before the NAPI regression ran.
+- `research/ohos-os-port-evidence.md` records p2's primary-source handoff and
+  Core's exact unsupported grant verdict. Production Ability/actions remain
+  unpublished until real ordinary-app revoke/recovery is resolved by the owners.
+- The OS receipt is committed at
+  `db7a04a341e9db82744840cf83c352b69897f106`, blob
+  `b00c2737c4d6c6422e00aa0923cf7f67723a6008`. Next's owner review at
+  `209aaa793e80914ac02382eb03479066d70074e8`, path
+  `.trellis/tasks/12-02-cross-app-toolchains/research/ohos-grant-revoke-owner-gate-review.md`,
+  blob `91f69ac8bcb6b07105dda1caaefd26bdcbe92b3d`, cites that exact receipt.
+  Core confirmed no source/contract/enum change. Its final documentation head
+  `d45a0415cc66f6a1a6b455c81235efbbeb464103` passed Core `47303390808` and
+  consumer `47303390832`; accepted implementation `97cad7ed` is unchanged.
+- Next `411f0712f1bd5eba79936657930f18ca1ade1b2e` authorizes isolated Gate D
+  diagnostic planning only. A5 no-ELF-assets rejection and missing NextUID gates
+  remain unchanged; no proposed linkOnly schema is adopted.

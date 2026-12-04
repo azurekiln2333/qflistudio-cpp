@@ -52,9 +52,11 @@ source/run provenance. Candidate packaging does not rebuild LLVM.
 
 `toolchain/capabilities.json` is the only authored capability document. The
 exact Core generator creates Android and OHOS resources with identical bytes.
-Until that green API is delivered, do not invent a generator or shared receiver
-symbol. Android compile outputs native shared objects. OHOS compile outputs
-WASI modules and run uses the portable interpreter. Keep commands empty until
+The owner approved CPP-only use of accepted Core `97cad7ed` on hosted runners;
+its synchronizer and canonicalizer supply the build inputs. Capability profiles
+and OS grants require separate owner acceptance. Android compile produces native
+shared objects. OHOS compile produces WASI modules for the portable interpreter.
+Keep commands empty until
 an owner CLI adapter and parity corpus exist.
 
 Core owns common authentication, parsing, grants and lifecycle. CPP owns

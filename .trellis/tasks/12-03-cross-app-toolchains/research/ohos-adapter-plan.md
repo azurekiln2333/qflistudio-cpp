@@ -2,9 +2,11 @@
 
 ## Status and authority
 
-Core S3 source acceptance is delivered. CPP task #5 remains unimplemented.
-This plan maps the accepted interfaces to CPP without changing product source,
-capabilities, schemas or dependency pins.
+Core S3 source acceptance is delivered. On December 4 the owner explicitly
+approved CPP-only adoption of the accepted source and hosted sync/canonicalizer.
+CPP committed the native lifecycle at `4b01e5d`, the reviewed private adapter
+at `0118352` and the hosted Core integration at `562c3a2`. Hosted validation
+is in progress. Production receiver publication requires a working grant port.
 
 - CPP source baseline for this update:
   `58cb73955b09004c45addd6f2722d20c686cee1b`, PR 4.
@@ -14,10 +16,12 @@ capabilities, schemas or dependency pins.
   runtime and release-record rules remain in force. Examples are synthetic.
 - Accepted Core implementation:
   `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, merged through Core PR 5.
-- Core receipt commit, not the implementation:
-  `0fff0893c8faee2d2a6f72d5c703d5d9acdbe74a`, path
-  `.trellis/tasks/12-03-cross-app-toolchains/research/accepted-merge-receipt.md`,
-  blob `2adbaa469ba2178c3a903ff133572d4a7ddf1ad5`.
+- Core archived receipt commit, not the implementation:
+  `d45a0415cc66f6a1a6b455c81235efbbeb464103`, path
+  `.trellis/tasks/archive/2026-12/12-03-cross-app-toolchains/research/accepted-merge-receipt.md`,
+  blob `5da314cd7c215c78ec9eb5e05e557833b28ea54f`. Its earlier receipt was
+  `0fff0893c8faee2d2a6f72d5c703d5d9acdbe74a`, blob
+  `2adbaa469ba2178c3a903ff133572d4a7ddf1ad5`.
 
 Receipt lines 16-18 record Core run `47254204593`, attempt 1, all nine jobs
 successful, and consumer run `47254204633`, attempt 1, both jobs successful.
@@ -27,10 +31,14 @@ acceptance from OS identity, URI grants, runtime cleanup, device execution,
 signing and promotion. The receipt supersedes historical pending-acceptance
 statements in the guide at that implementation revision.
 
-CPP's hosted Core pin remains `8e031313ffc8d531c5a6b4d131f721f35da04c86`
-(`.github/workflows/app-installers.yml:85,1126-1132`). `pubspec.yaml:13-14`
-uses the sibling path, not an immutable source pin. Source acceptance does not
-authorize a dependency pin wave. The coordinator owns adoption and publication.
+The separate owner approval advances CPP's hosted Core pin from
+`8e031313ffc8d531c5a6b4d131f721f35da04c86` to accepted `97cad7ed`, including all
+seven checkouts and the helper guard. `pubspec.yaml:13-14` still uses the sibling
+path. This is CPP-only authorization, not another repository's pin wave. Genuine
+selected-SDK compilation, provenance, signatures/correlation, canonical bytes,
+full PR CI and exact-main verification remain required before closure.
+See `ohos-os-port-evidence.md` for the unresolved real grant/revoke port and
+API26-versus-target24 evidence; a successful compile does not resolve that gate.
 
 All Core file references below mean the accepted implementation above. All CPP
 file references mean the stated CPP baseline. Report wire/schema conflicts to
@@ -373,9 +381,9 @@ separate coordinator-owned integration changes, not authorized by this update.
    URI/ZIP I/O, fixed reply, monotonic clock/epoch and persistent output-grant
    implementations. Core's successful API-26 compile fixture does not supply
    CPP's OS adapters or device evidence. Routing constants are already fixed.
-3. **Coordinator: withheld dependency pin wave.** Explicitly authorize any
-   consumer/source pin adoption before edits. The accepted Core merge and its
-   receipt identify source, not permission to advance existing dependencies.
+3. **CPP coordinator: hosted integration acceptance.** CPP adopted the approved
+   pin in `562c3a2`. Verify the synchronized bytes, selected SDK compilation,
+   adapter regressions and canonicalizer on the PR and merged main.
 
 Source/options/stdin choices and delivered Core APIs are not open decisions.
 

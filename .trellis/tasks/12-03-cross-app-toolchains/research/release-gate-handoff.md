@@ -134,7 +134,7 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 |---|---|
 | `contractSha` | Exactly `67b384e0be946af43796852ceb920f15ee0b5c42`, the current amendment 5 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; neither amendment 1 nor amendment 4 is the current contract SHA. |
 | Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files, with the unchanged blobs recorded above. Amendments 2 through 5 leave the shapes unchanged; infer no new field or schema from parser, snapshot, capability or package-name clarifications. |
-| `coreSha` | Core source acceptance is delivered for `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, with the exact owner receipt below. This closes external source acceptance only. It is not dependency-pin-wave authorization or a CPP integration receipt; the current product dependency is unchanged. |
+| `coreSha` | Core source acceptance is delivered for `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`. The later explicit owner decision authorizes CPP-only pin advancement and hosted sync/canonicalizer at this SHA. CPP implementation/hosted acceptance and other repositories' dependency decisions remain separate. |
 | `nextSha` | **UNDELIVERED:** reviewed full SHA and hosted receipt of the accepted Next reusable gate/harness, including actual Next-UID probes. It must be the exact reusable workflow reference and Next checkout revision. Neither amendment 5 nor the accepted classifier/publication SHA is this implementation pin. |
 | Producer `sourceSha` | Actual immutable active workflow SHA. Gate requires it to equal the producer run head SHA and reviewed caller workflow source. |
 | Producer/reusable workflow graph | Exact workflow paths and workflow IDs/source revisions, with direct output bindings, permissions, and step IDs reviewed at those immutable commits. |
@@ -151,7 +151,7 @@ Before eligibility, hosted validation must cover closed schema plus semantic/can
 ## Open eligibility blockers and owners
 
 - **Uploader / attestation-verifier / Next UID: UNDELIVERED.** Next and release owners must supply exact implementation pins and hosted receipts. Classifier/transport acceptance supplies none of those proofs.
-- **Core source accepted; CPP integration pending.** The exact owner receipt below closes source acceptance. It grants no dependency-pin wave or device/runtime acceptance.
+- **Core source accepted; CPP adoption authorized, validation pending.** The exact owner receipt below closes source acceptance. Later CPP-only authorization permits the pin/sync/canonicalizer update; device/runtime acceptance and sibling pin waves are separate.
 - **Canonical inventory adapter: UNADOPTED.** Next/release owners must resolve that separate proposal before treating the accepted raw classifier array as the canonical payload-hash domain. Preserve the amendment 1 schema.
 - **ELF data correction pending; no exception.** On December 4, the Next owner explicitly retained extracted-ELF rejection and assigned the CPP producer either a corrected no-ELF data ZIP or an explicit separately reviewed dependency-model amendment. Historical ZIPs remain ineligible. See `elf-data-decision.md` for the representation gaps; no gate is relaxed.
 
@@ -193,7 +193,34 @@ Reported native `47240291406`/`144729823795`, host
 `47240291476`/`144739542657`, and installer
 `47240291459`/`144750666677` results remain static/packaging evidence only.
 
-## Historical amendment 2 boundary review
+## Subsequent owner receipts, December 4
+
+The final Core receipt is archived at docs commit
+`d45a0415cc66f6a1a6b455c81235efbbeb464103`,
+`.trellis/tasks/archive/2026-12/12-03-cross-app-toolchains/research/accepted-merge-receipt.md`,
+blob `5da314cd7c215c78ec9eb5e05e557833b28ea54f`. The owner reports final Core
+`47303390808` and consumer `47303390832` successful. The implementation pin
+remains `97cad7ed`; documentation CI does not replace its immutable receipt.
+
+Release's corrected G5 review is `a195f295078423bb15cba2bf63e0b12ad0534da4`,
+`.trellis/tasks/12-02-toolchain-signing/research/g5-link-input-release-impact-review.md`,
+blob `6900192cfac786ba46d3ffdb255081c24ade7af7`. It supersedes wording at
+`ff0e269f85909d9083272aa74faf99403b6335bf`. Owner-reported Check `47320733892`
+attempt 1 passed all three jobs. This is research, with no A5/schema/Stage C
+amendment or implementation adoption.
+
+- A separately source-built runtime remains eligible for its existing A5
+  provenance branch when all signed source/job/authentication/final-output
+  bindings are present. CRT objects and stubs are not thereby runtime outputs.
+- Acquisition-only provenance depends on actual inputs; CPP's classification
+  is not presumed. `manifestSha256` hashes exact APK
+  `assets/qfli-toolchain/manifest.json` bytes, not a Git manifest.
+- Existing `nativeFiles` bounds are 1..4096 files and 1..2147483648 bytes per
+  file. The proposed 64 KiB link-validator read is distinct from the unchanged
+  1 MiB classifier iteration. Logical linker-visible charging does not replace
+  physical native/asset/storage accounting.
+
+## Historical amendment 2 source review
 
 I read amendment 1's immutable record/graph, probe, attestation and promotion requirements alongside the amendment 2 exact design diff (commit `9e74ae678acf87573700161c38bc83e4aa09334f`, blob `e791debc8f9518009ba3b412461cce8ca1244cae`) and the C++ task boundary/current workflow. Amendment 2 clarifies request parsing and Next-owned project snapshot leases and leaves the adopted release-record shapes unchanged. The boundary assigns Next UID proof to the Next-owned API29/16 KiB gate and requires actual post-upload IDs in later receipts. Current C++ workflow contains no candidate/gate/promotion jobs, so this confirms no current p9 implementation or hosted acceptance. It does not establish that a CI run has passed.
 
