@@ -103,28 +103,31 @@ ARM64 supplies build/static/package evidence only.
 
 Schemas are `gate-d-producer/1`, `gate-d-input-profile/1`,
 `gate-d-driver-profile/1`, `gate-d-stage-evidence/1`,
-`gate-d-apk-evidence/1`, `gate-d-load-trace/1`,
+`gate-d-apk-evidence/1`, `gate-d-load-trace/2`,
 `gate-d-device-receipt/1` and `gate-d-device-runner-result/1`.
 The trace contains `variant`, observed `process` identity, ordered `events`,
-typed `coverage`, `complete`, `incompleteReason` and `reasons`. Its fixed
-coverage boundary is:
+typed `coverage`, `complete`, `incompleteReason` and `reasons`. Loader
+requests are emitted only after verified hardware breakpoint arming and
+entrypoint discrimination for `__loader_dlopen` and
+`__loader_android_dlopen_ext`; requests are observations, not load success.
+Its coverage boundary is conditional on every armed tracee and all lifecycle,
+map, read, identity and cleanup checks:
 
 ```json
 {
   "coverage": {
-    "load": false,
-    "mechanism": "ptrace-syscall",
-    "loadScope": "all-file-backed-mappings"
+    "load": true,
+    "mechanism": "ptrace-syscall+hardware-loader-entry",
+    "loadScope": "__loader_dlopen+__loader_android_dlopen_ext"
   },
-  "complete": false
+  "complete": true
 }
 ```
 
-This excerpt omits the observation-dependent boolean fields `exec`,
-`descendants` and `reads`. Every trace records
-`dlopen-load-events-unavailable`. Neither successful syscalls nor map snapshots
-establish every transient, failed or non-executable load. Ptrace denial and
-unsupported observation retain explicit incompleteness.
+The excerpt shows the successful shape only. Any failed arm, missing request,
+PID reuse, lifecycle gap, map/read/identity error, cleanup failure or observer
+limit sets `load` or `complete` false with explicit reasons. Requests do not
+prove successful loads, and unsupported observation remains inconclusive.
 
 Raw trace retention and hashing are bounded at **128 MiB**; semantic JSON
 parsing is bounded separately at **32 MiB**. A retained larger trace remains
@@ -150,11 +153,10 @@ positive coverage. Preserve valid unsafe observations even if a later row is
 malformed; missing/truncated evidence must not become PASS. Unconfirmed
 descendant cleanup blocks subsequent app launches.
 
-The current tracer forces D1/D2 completeness to remain inconclusive. Passing
-helper, build or package jobs cannot convert it to device acceptance. The
-coordinator must record the integrated source SHA, exact run/attempt/job
-conclusions and retained evidence after hosted execution. No such Gate D
-execution PASS is recorded by this handoff.
+Passing helper, build or package jobs cannot convert source evidence into
+device acceptance. The coordinator must record the integrated source SHA,
+exact run/attempt/job conclusions and retained evidence after hosted
+execution. No such Gate D execution PASS is recorded by this handoff.
 
 The coordinator's historical Linux NAPI receipt is separate: source
 `a44aeacb88392dd0159f32dd6ac2b867412cc5b4`, run `47344381842`,

@@ -127,9 +127,11 @@ WNOHANG reaping and propagate incomplete cleanup.
   or `adb shell`. D1 requires API 29/4096-byte pages; D2 requires API 35+ and
   observed 16384-byte pages. Both device profiles execute x86_64 only.
 - Treat incomplete observation separately from an observed unsafe operation.
-  The current writer cannot establish comprehensive loader coverage, so
-  `coverage.load` and `complete` stay false. Empty, denied or truncated traces
-  cannot pass. Preserve observed failures and incomplete cleanup.
+  Trace schema `gate-d-load-trace/2` records hardware-loader-entry requests
+  for both loader entrypoints. `coverage.load` and `complete` become true only
+  when every armed tracee, loader request, executable/map/read/identity and
+  cleanup condition passes. Empty, denied or truncated traces cannot pass.
+  Preserve observed failures and incomplete cleanup.
 - Retain raw traces up to 128 MiB independently of the 32 MiB semantic parse
   limit. Stream complete input profiles up to 512 MiB. Exceeding semantic
   limits retains raw evidence and yields inconclusive status.

@@ -154,9 +154,11 @@ all acceptance gates before merge and branch/worktree closure.
   execution supplies current native packages for strict same-attempt acquisition,
   then packages the app and invokes ordinary-app D1/D2 probes. Interrupted
   instrumentation still recovers saved evidence, including empty terminal logs.
-- The current tracer does not observe every dynamic-loader request. Its load
-  coverage and completeness remain false. Device inconclusive/failed results
-  fail the workflow and retain evidence. They cannot establish Gate D or Gate N.
+- The tracer emits `gate-d-load-trace/2` hardware-loader-entry requests for
+  `__loader_dlopen` and `__loader_android_dlopen_ext`. Coverage and
+  completeness remain conditional on every armed tracee, request, executable,
+  map, read, identity and cleanup fence. Device inconclusive/failed results
+  fail the workflow and retain evidence. They cannot establish Gate N.
 - `research/gate-d-implementation-handoff.md` records exact owner revisions,
   schemas, source responsibilities and limits. Production OHOS grant publication,
   A5 ELF rejection and missing external acceptance gates are unchanged.
