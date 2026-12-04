@@ -86,33 +86,74 @@ async function run(source, {extension = 'c', files = {}, selected, mode} = {}) {
     const filename = path.join(project, name); fs.mkdirSync(path.dirname(filename), {recursive:true});
     fs.writeFileSync(filename, text);
   }
-  let handle;
+  const runId = serial + 1;
   return await new Promise((resolve, reject) => {
-    let out = '', err = '', exits = 0, cancelSent = false;
-    const timer = setTimeout(() => { if (handle) native.cancel(handle); reject(Error(`run ${serial} timed out`)); }, 20000);
-    handle = native.create(options(event => {
-      if (event.kind === 'stdout') {
-        out += event.text;
-        if (mode === 'output-cancel' && !cancelSent && out.includes('started')) {
-          cancelSent = true; native.cancel(handle);
-        }
-      } else if (event.kind === 'stderr') err += event.text;
-      else if (event.kind === 'exit') {
-        clearTimeout(timer); assert.equal(++exits, 1); verifyCleanup();
-        if (handle) { native.destroy(handle); native.destroy(handle); native.cancel(handle); }
-        resolve({code:event.exitCode, out, err});
-      } else reject(Error(`Unexpected event: ${JSON.stringify(event)}`));
-    }));
-    if (mode === 'pre-cancel') native.cancel(handle);
-    const sources = selected ? selected.map(name => path.join(project,name)) :
-      [entry, ...Object.keys(files).filter(name => /\.(?:c|cc|cpp|cxx)$/i.test(name)).map(name => path.join(project,name))];
-    if (serial === 0) assert.equal(native.run(handle, project, entry, [], cache), false);
-    assert.equal(native.run(handle, project, entry, sources, cache), true);
-    assert.equal(native.run(handle, project, entry, sources, cache), false);
-    ++serial;
-    if (mode === 'compile-cancel') setTimeout(() => native.cancel(handle), 30);
-    if (mode === 'destroy') { native.destroy(handle); native.destroy(handle); native.cancel(handle); }
-    if (mode === 'gc') { handle = null; global.gc(); }
+    // The event callback retains only this holder, not a separate external.
+    // GC mode clears it before this synchronous Promise executor unwinds.
+    const owner = { handle: null };
+    let out = '', err = '', exits = 0, cancelSent = false, settled = false;
+    let gcPump = null, gcTurns = 0;
+    function stopGcPump() {
+      if (gcPump !== null) clearTimeout(gcPump);
+      gcPump = null;
+    }
+    function fail(error) {
+      stopGcPump(); clearTimeout(timer);
+      if (settled) throw error;
+      settled = true; reject(error);
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (mode !== 'gc' && owner.handle) native.cancel(owner.handle);
+      } finally {
+        fail(Error(`run ${runId} (${mode ?? 'normal'}) timed out; GC turns=${gcTurns}`));
+      }
+    }, 20000);
+    function collectOnNextTurn() {
+      gcPump = null;
+      if (settled) return;
+      try { global.gc(); ++gcTurns; }
+      catch (error) { fail(error); return; }
+      // Allow deferred native finalizers and worker events between collections.
+      // Bound both collection attempts and the original 20-second wait.
+      if (!settled && gcTurns < 800) gcPump = setTimeout(collectOnNextTurn, 25);
+    }
+    try {
+      owner.handle = native.create(options(event => {
+        try {
+          if (event.kind === 'stdout') {
+            out += event.text;
+            if (mode === 'output-cancel' && !cancelSent && out.includes('started')) {
+              cancelSent = true; native.cancel(owner.handle);
+            }
+          } else if (event.kind === 'stderr') err += event.text;
+          else if (event.kind === 'exit') {
+            stopGcPump(); clearTimeout(timer);
+            assert.equal(++exits, 1); verifyCleanup();
+            if (mode !== 'gc' && owner.handle) {
+              native.destroy(owner.handle); native.destroy(owner.handle); native.cancel(owner.handle);
+            }
+            settled = true; resolve({code:event.exitCode, out, err});
+          } else fail(Error(`Unexpected event: ${JSON.stringify(event)}`));
+        } catch (error) { fail(error); }
+      }));
+      if (mode === 'pre-cancel') native.cancel(owner.handle);
+      const sources = selected ? selected.map(name => path.join(project,name)) :
+        [entry, ...Object.keys(files).filter(name => /\.(?:c|cc|cpp|cxx)$/i.test(name)).map(name => path.join(project,name))];
+      if (serial === 0) assert.equal(native.run(owner.handle, project, entry, [], cache), false);
+      assert.equal(native.run(owner.handle, project, entry, sources, cache), true);
+      assert.equal(native.run(owner.handle, project, entry, sources, cache), false);
+      ++serial;
+      if (mode === 'compile-cancel') setTimeout(() => native.cancel(owner.handle), 30);
+      if (mode === 'destroy') { native.destroy(owner.handle); native.destroy(owner.handle); native.cancel(owner.handle); }
+      if (mode === 'gc') {
+        assert.equal(typeof global.gc, 'function', 'GC lifecycle coverage requires --expose-gc');
+        owner.handle = null;
+        // Do not assume a same-turn collection finalizes a just-returned NAPI
+        // external. Only GC/finalization may stop this case: no cancel/destroy.
+        gcPump = setTimeout(collectOnNextTurn, 0);
+      }
+    } catch (error) { fail(error); }
   });
 }
 (async () => {
