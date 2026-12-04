@@ -1,0 +1,176 @@
+name: Android link-input diagnostic
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  # Application installers owns the full same-attempt PR build. This direct
+  # trigger runs the helper regressions without duplicating the native build.
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/android-link-input-diagnostic.yml
+      - android/toolchain-diagnostics/**
+      - native/toolchain/gate_d/**
+      - tool/ci/gate_d/**
+      - '!**/*.md'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  contracts:
+    name: Gate D helper contracts
+    if: github.event_name == 'pull_request' && github.workflow == 'Android link-input diagnostic'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify isolated diagnostic helper cases
+        run: python3 -I -B -m unittest discover -s tool/ci/gate_d -p 'test_*.py' -v
+
+  # Application installers supplies the native packages when it calls this workflow.
+  # A standalone dispatch builds fresh inputs in its own run and attempt.
+  native:
+    if: github.event_name == 'workflow_dispatch' && github.workflow == 'Android link-input diagnostic'
+    name: Build native dependencies
+    uses: ./.github/workflows/native-artifacts.yml
+    with:
+      target: android
+
+  package:
+    name: Gate D package
+    needs: native
+    if: ${{ !cancelled() && (github.workflow != 'Android link-input diagnostic' || github.event_name == 'workflow_dispatch') && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    outputs:
+      artifact: ${{ steps.fixture.outputs.artifact-id }}
+      apk_sha256: ${{ steps.assemble.outputs.apk_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install diagnostic build tools
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "GATE_D_ROOT=$RUNNER_TEMP/gate-d" >> "$GITHUB_ENV"
+      - name: Verify diagnostic helper cases
+        run: python3 -I -B -m unittest discover -s tool/ci/gate_d -p 'test_*.py' -v
+      - name: Bind both native packages to this source and attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$GATE_D_ROOT"
+          bash tool/ci/gate_d/job_id.sh 'Gate D package' >> "$GITHUB_ENV"
+          python3 -E -s -B tool/ci/gate_d/acquire.py --run "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --checkout-sha "$GITHUB_SHA" \
+            --output-dir "$GATE_D_ROOT/producer"
+      - name: Inventory the original ABI inputs and build diagnostic drivers
+        run: |
+          set -euo pipefail
+          mkdir "$GATE_D_ROOT/inputs"
+          for abi in arm64-v8a x86_64; do
+            job_id=$(jq -er --arg abi "$abi" '.abiJobs[$abi]' "$GATE_D_ROOT/producer/producer.json")
+            python3 -E -s -B tool/ci/gate_d/collect_inputs.py \
+              --package-root "$GATE_D_ROOT/producer/packages/$abi" --abi "$abi" \
+              --source-sha "$GITHUB_SHA" --producer-run "$GITHUB_RUN_ID" \
+              --producer-attempt "$GITHUB_RUN_ATTEMPT" --producer-job "$job_id" \
+              --output-dir "$GATE_D_ROOT/inputs/$abi"
+          done
+          bash native/toolchain/gate_d/build.sh "$ANDROID_NDK_HOME" "$GATE_D_ROOT/drivers"
+      - name: Assemble and compare the diagnostic APK with its input bytes
+        id: assemble
+        run: |
+          set -euo pipefail
+          options=()
+          for abi in arm64-v8a x86_64; do
+            options+=(--input-dir "$abi=$GATE_D_ROOT/inputs/$abi"
+                      --packages-dir "$abi=$GATE_D_ROOT/producer/packages/$abi")
+          done
+          python3 -E -s -B tool/ci/gate_d/stage_apk.py stage "${options[@]}" \
+            --diagnostics-dir "$GATE_D_ROOT/drivers" --source-sha "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --job-id "$GATE_D_JOB_ID" --output-dir "$GATE_D_ROOT/stage"
+          export JAVA_HOME="${JAVA_HOME_17_X64:?GitHub-hosted JDK 17 is required}"
+          android/gradlew --no-daemon --project-dir android/toolchain-diagnostics \
+            -PgateDInputDir="$GATE_D_ROOT/stage" :assembleDebug
+          root=android/toolchain-diagnostics/build/outputs/apk/debug
+          mapfile -d '' -t apks < <(find "$root" -type f -name '*.apk' -print0)
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" "$GATE_D_ROOT/fixture.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$GATE_D_ROOT/fixture.apk"
+          python3 -E -s -B tool/ci/gate_d/stage_apk.py verify --stage-dir "$GATE_D_ROOT/stage" \
+            --apk "$GATE_D_ROOT/fixture.apk" --output "$GATE_D_ROOT/package.json"
+          echo "apk_sha256=$(sha256sum "$GATE_D_ROOT/fixture.apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the verified debug fixture
+        id: fixture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-d-debug-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-d/fixture.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Retain producer, input and package evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-d-package-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gate-d/producer/producer.json
+            ${{ runner.temp }}/gate-d/inputs/*/input-profile.json
+            ${{ runner.temp }}/gate-d/stage/stage-evidence.json
+            ${{ runner.temp }}/gate-d/package.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  device:
+    name: Gate D device ${{ matrix.profile }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [D1, D2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: ${{ runner.temp }}/gate-d-apk
+          merge-multiple: true
+      - name: Verify APK and grant the runner access to KVM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_SHA256: ${{ needs.package.outputs.apk_sha256 }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' "$APK_SHA256" "$RUNNER_TEMP/gate-d-apk/fixture.apk" | sha256sum -c -
+          bash tool/ci/gate_d/job_id.sh "Gate D device $PROFILE" >> "$GITHUB_ENV"
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - name: Install fixture and observe the app process
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: bash tool/ci/gate_d/run_device.sh "$PROFILE" "$RUNNER_TEMP/gate-d-apk/fixture.apk" "$RUNNER_TEMP/gate-d-device"
+      - name: Retain device receipts and observation failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-d-device-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-d-device/
+          if-no-files-found: warn
+          retention-days: 14

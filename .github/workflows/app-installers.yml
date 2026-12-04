@@ -26,6 +26,7 @@ on:
       - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
+      - .github/workflows/android-link-input-diagnostic.yml
       - tool/ci/**
       - test/**
       - native/**
@@ -51,6 +52,7 @@ on:
       - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
+      - .github/workflows/android-link-input-diagnostic.yml
       - tool/ci/**
       - test/**
       - native/**
@@ -540,6 +542,12 @@ jobs:
     uses: ./.github/workflows/native-artifacts.yml
     with:
       target: ${{ inputs.target || 'all' }}
+
+  link-input-diagnostic:
+    name: Android link-input diagnostic
+    needs: native-artifacts
+    if: ${{ !cancelled() && needs.native-artifacts.result != 'skipped' && (!inputs.target || inputs.target == 'all' || inputs.target == 'android') }}
+    uses: ./.github/workflows/android-link-input-diagnostic.yml
 
   native-input-gate:
     name: Check native artifact availability
