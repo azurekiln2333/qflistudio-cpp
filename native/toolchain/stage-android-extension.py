@@ -84,6 +84,7 @@ DF_1_PIE = 0x08000000
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+ARCHIVE_ID = re.compile(r"[\x21-\x7e]{1,64}")
 VERSION_NAME = re.compile(r"^[0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -956,8 +957,7 @@ def _validate_manifest_template(template: Mapping[str, Any], capabilities: Mappi
 
 def _manifest_asset_archive(row: Mapping[str, Any], staged_hash: str) -> dict[str, Any]:
     archive_id = row.get("id")
-    _require(isinstance(archive_id, str) and
-             re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", archive_id) is not None,
+    _require(isinstance(archive_id, str) and ARCHIVE_ID.fullmatch(archive_id) is not None,
              "asset archive requires a valid id")
     return {
         "id": archive_id,
@@ -978,7 +978,8 @@ def _manifest_asset_file(row: Mapping[str, Any], staged_hash: str) -> dict[str, 
     if set(source) == {"assetPath"}:
         _apk_asset_path(source["assetPath"], f"asset {row['path']}.source.assetPath")
     elif set(source) == {"archive", "entry"}:
-        _require(isinstance(source["archive"], str) and source["archive"],
+        _require(isinstance(source["archive"], str) and
+                 ARCHIVE_ID.fullmatch(source["archive"]) is not None,
                  f"asset {row['path']}.source.archive is required")
         _relative_path(source["entry"], f"asset {row['path']}.source.entry", max_bytes=240)
     else:

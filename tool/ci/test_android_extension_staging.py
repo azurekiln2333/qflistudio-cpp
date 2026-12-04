@@ -133,6 +133,74 @@ class ElfInspectionTest(unittest.TestCase):
                 "arm64-v8a", "pie")
 
 
+class AssetArchiveIdTest(unittest.TestCase):
+    @staticmethod
+    def _archive_record(archive_id):
+        return stage._manifest_asset_archive({
+            "id": archive_id,
+            "assetPath": "qfli-toolchain/data/archive.zip",
+            "abi": "common",
+            "size": 1,
+        }, "b" * 64)
+
+    @staticmethod
+    def _file_source(archive_id):
+        return stage._manifest_asset_file({
+            "path": "sdk/include/value.h",
+            "size": 1,
+            "abi": "common",
+            "manifestSource": {"archive": archive_id, "entry": "include/value.h"},
+        }, "c" * 64)["source"]
+
+    def test_archive_ids_and_references_accept_printable_ascii(self):
+        for codepoint in range(0x21, 0x7f):
+            value = chr(codepoint)
+            with self.subTest(codepoint=codepoint):
+                self.assertEqual(self._archive_record(value)["id"], value)
+                self.assertEqual(self._file_source(value)["archive"], value)
+        for value in ("".join(chr(codepoint) for codepoint in range(0x21, 0x7f)
+                              if not chr(codepoint).isalnum()),
+                      '"' * 64, "\\" * 64):
+            with self.subTest(value=value):
+                self.assertEqual(self._archive_record(value)["id"], value)
+                self.assertEqual(self._file_source(value)["archive"], value)
+
+    def test_archive_ids_use_decoded_string_values_without_escape_normalization(self):
+        literal_escape = json.loads(r'"\\u0021"')
+        decoded_punctuation = json.loads(r'"\u0021"')
+        self.assertEqual(literal_escape, r"\u0021")
+        self.assertEqual(decoded_punctuation, "!")
+        self.assertNotEqual(literal_escape, decoded_punctuation)
+        self.assertEqual(self._archive_record(literal_escape)["id"], literal_escape)
+        self.assertEqual(self._archive_record(decoded_punctuation)["id"], decoded_punctuation)
+        self.assertEqual(self._file_source(literal_escape)["archive"], literal_escape)
+        self.assertEqual(self._file_source(decoded_punctuation)["archive"], decoded_punctuation)
+        for encoded in (r'"!"', r'"\u0021"', r'"/"', r'"\/"', r'"\u002f"'):
+            with self.subTest(encoded=encoded):
+                decoded = json.loads(encoded)
+                self.assertEqual(self._archive_record(decoded)["id"], decoded)
+                self.assertEqual(self._file_source(decoded)["archive"], decoded)
+        for escaped in (r"\u0021", r"\u0022", r"\u005c"):
+            with self.subTest(escaped=escaped, length=64):
+                decoded = json.loads('"' + escaped * 64 + '"')
+                self.assertEqual(len(decoded), 64)
+                self.assertEqual(self._archive_record(decoded)["id"], decoded)
+                self.assertEqual(self._file_source(decoded)["archive"], decoded)
+
+    def test_archive_ids_and_references_reject_nonprintable_or_nonstring_values(self):
+        invalid = tuple(chr(codepoint) for codepoint in range(0x21)) + (
+            "", " x", "x ", "x x", "x\n",
+            "\x7f", "é", "\u0080", "x" * 65, None, 1, False, [], {},
+        ) + tuple(json.loads('"' + escaped * 65 + '"')
+                  for escaped in (r"\u0021", r"\u0022", r"\u005c"))
+        for value in invalid:
+            with self.subTest(value=value):
+                with self.assertRaises(stage.StageError):
+                    self._archive_record(value)
+                with self.assertRaises(stage.StageError):
+                    self._file_source(value)
+
+
 class InventoryTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -211,6 +279,12 @@ class InventoryTest(unittest.TestCase):
                 b"native", self.root / "out/lib.so", "c" * 64, 6, "native")
 
     def test_artifact_id_and_aliases_are_unambiguous(self):
+        self.assertEqual(
+            stage._artifact_identity(
+                {"artifact": {"id": 123, "digest": self.digest}}, "input"
+            )["id"],
+            "123",
+        )
         for artifact_id in (True, False, 0, -1, "", "01", "arbitrary"):
             with self.subTest(artifact_id=artifact_id), self.assertRaises(stage.StageError):
                 stage._artifact_identity(
@@ -425,6 +499,140 @@ class StagingOutputTest(unittest.TestCase):
         ]
         self.perform_stage()
         self.assertEqual(self.manifest()["assets"]["links"], [])
+
+    def _configure_archive_reference(self, archive_id, reference_id=None):
+        import zipfile
+        archive_path = self.root / "source-archive.zip"
+        with zipfile.ZipFile(archive_path, "w") as output:
+            output.writestr("include/value.h", b"archive header")
+        archive_bytes = archive_path.read_bytes()
+        identity = {
+            "sourceSha": "a" * 40, "runId": 10, "runAttempt": 1,
+            "sourceArtifact": {"id": "300", "digest": "b" * 64},
+        }
+        source = {"kind": "archive", "root": str(self.root), "path": archive_path.name}
+        self.inventory["archives"] = [{
+            **identity, "id": archive_id, "abi": "common",
+            "assetPath": "qfli-toolchain/data/fixed-archive-path.zip",
+            "size": len(archive_bytes), "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "source": source,
+        }]
+        self.inventory["commonAssets"] = [{
+            **identity, "abi": "common", "path": "sdk/include/value.h",
+            "size": 14, "sha256": hashlib.sha256(b"archive header").hexdigest(),
+            "source": {**source, "entry": "include/value.h"},
+            "manifestSource": {"archive": archive_id if reference_id is None else reference_id,
+                               "entry": "include/value.h"},
+        }]
+        return archive_bytes
+
+    def test_archive_reference_is_exact_and_archive_id_does_not_define_paths(self):
+        archive_id = 'folder/name\\with"punctuation!?'
+        archive_bytes = self._configure_archive_reference(archive_id)
+        self.perform_stage()
+        manifest = self.manifest()
+        self.assertEqual(manifest["assets"]["archives"][0]["id"], archive_id)
+        self.assertEqual(manifest["assets"]["archives"][0]["assetPath"],
+                         "qfli-toolchain/data/fixed-archive-path.zip")
+        self.assertEqual(manifest["assets"]["files"][0]["source"],
+                         {"archive": archive_id, "entry": "include/value.h"})
+        self.assertEqual(
+            (self.output / "assets/qfli-toolchain/data/fixed-archive-path.zip").read_bytes(),
+            archive_bytes,
+        )
+
+    def test_archive_reference_must_match_the_decoded_archive_id_exactly(self):
+        self._configure_archive_reference(r"\u0021", "!")
+        with self.assertRaisesRegex(stage.StageError, "absent or wrong-ABI archive"):
+            self.perform_stage()
+
+    def test_archive_reference_does_not_case_fold_or_percent_decode(self):
+        for index, (archive_id, reference_id) in enumerate((("A", "a"), ("/", "%2F"))):
+            with self.subTest(archive_id=archive_id, reference_id=reference_id):
+                self._configure_archive_reference(archive_id, reference_id)
+                output = self.root / f"reference-output-{index}"
+                provenance = self.root / f"reference-provenance-{index}"
+                with self.assertRaisesRegex(stage.StageError, "absent or wrong-ABI archive"):
+                    stage.stage_android_extension(self.inventory, output, provenance)
+
+    def test_duplicate_archive_ids_are_rejected(self):
+        first = json.loads(r'"!"')
+        second = json.loads(r'"\u0021"')
+        self.assertEqual(first, second)
+        self._configure_archive_reference(first)
+        self.inventory["archives"].append(dict(self.inventory["archives"][0]))
+        self.inventory["archives"][1]["id"] = second
+        with self.assertRaisesRegex(stage.StageError, "duplicate asset archive id"):
+            self.perform_stage()
+
+    def test_archive_ids_keep_case_and_percent_encoding_distinct(self):
+        import zipfile
+
+        identity = {
+            "sourceSha": "a" * 40, "runId": 10, "runAttempt": 1,
+            "sourceArtifact": {"id": "300", "digest": "b" * 64},
+        }
+        archive_ids = ("A", "a", "/", "%2F")
+        archives = []
+        assets = []
+        for index, archive_id in enumerate(archive_ids):
+            archive_name = f"identity-{index}.zip"
+            archive_path = self.root / archive_name
+            with zipfile.ZipFile(archive_path, "w") as output:
+                output.writestr("include/value.h", f"header-{index}".encode())
+            archive_bytes = archive_path.read_bytes()
+            source = {"kind": "archive", "root": str(self.root), "path": archive_name}
+            archives.append({
+                **identity, "id": archive_id, "abi": "common",
+                "assetPath": f"qfli-toolchain/data/{index}.zip",
+                "size": len(archive_bytes),
+                "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+                "source": source,
+            })
+            member = f"sdk/include/value-{index}.h"
+            content = f"header-{index}".encode()
+            assets.append({
+                **identity, "abi": "common", "path": member,
+                "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
+                "source": {**source, "entry": "include/value.h"},
+                "manifestSource": {"archive": archive_id, "entry": "include/value.h"},
+            })
+        self.inventory["archives"] = archives
+        self.inventory["commonAssets"] = assets
+        self.perform_stage()
+        manifest = self.manifest()
+        self.assertEqual(
+            {item["id"] for item in manifest["assets"]["archives"]},
+            set(archive_ids),
+        )
+        self.assertEqual(
+            {item["source"]["archive"] for item in manifest["assets"]["files"]},
+            set(archive_ids),
+        )
+
+    def test_path_like_archive_ids_preserve_fixed_paths_and_bytes(self):
+        for index, archive_id in enumerate(("../x", "/", "\\", ":", '"')):
+            with self.subTest(archive_id=archive_id):
+                archive_bytes = self._configure_archive_reference(archive_id)
+                output = self.root / f"special-output-{index}"
+                provenance = self.root / f"special-provenance-{index}"
+                stage.stage_android_extension(self.inventory, output, provenance)
+                manifest = json.loads(
+                    (output / "assets/qfli-toolchain/manifest.json").read_text()
+                )
+                self.assertEqual(manifest["assets"]["archives"][0]["id"], archive_id)
+                self.assertEqual(
+                    manifest["assets"]["archives"][0]["assetPath"],
+                    "qfli-toolchain/data/fixed-archive-path.zip",
+                )
+                self.assertEqual(
+                    manifest["assets"]["files"][0]["source"],
+                    {"archive": archive_id, "entry": "include/value.h"},
+                )
+                self.assertEqual(
+                    (output / "assets/qfli-toolchain/data/fixed-archive-path.zip").read_bytes(),
+                    archive_bytes,
+                )
 
     def test_archive_entry_keeps_closed_wire_source_and_member_bytes(self):
         import zipfile
