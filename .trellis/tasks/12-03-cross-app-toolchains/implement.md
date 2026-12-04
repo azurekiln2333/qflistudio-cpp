@@ -56,7 +56,43 @@ the assigned owner reports a completed freeze and exact paths.
   `assets_version` staging adapter. APK fixture/Gradle/signing-block corrections
   are the next owned verifier change.
 
-All changes remain on PR 4. Production-driver process checks, actual standalone
-Gradle packaging, historical ELF-member inspection and the external Core/Next
-implementation pins remain outstanding. None of these source reviews supplies
-release eligibility, a Next-UID runtime receipt or signing authorization.
+The preceding list is the December 3 snapshot. The December 4 receipts below
+supersede its pending implementation status. All changes remain on PR 4;
+source/package checks do not establish release or Next-UID acceptance.
+
+## Hosted progress and remaining gates on December 4, 2026
+
+- `b04d963861be32c7b8a1f348823f64666e889074` published the source fixes and
+  amendment-5/historical ELF receipt. Run `47263648190` passed Python,
+  Flutter, actionlint and both historical inventory jobs. APK smoke rejected
+  AAPT's numeric-only output, and the public process fixture could not find
+  GCC's transitive assembler under the production sanitized PATH. The run
+  was later cancelled by the successor push; cancelled mobile jobs are not
+  additional compiler failures or successful package evidence.
+- `aa6772ce9aa1e1cca1fe0e8a89be379f6174d2ba` records the driver and startup
+  code-specs. `726ea5181fcd5a26489817f4f67d2b3d3882490e` pins fixture-only
+  assembler/linker lookup with GCC `-B`, without changing production PATH.
+- At `726ea51`, run `47275643206` attempt 1 passed Python job
+  `144848798127` and driver/utility job `144848924454`. p9 streamed the public
+  process result: `Ran 34 tests in 25.131s`, `OK`. Host and both Android ABI
+  compilation/ELF-inspection steps also passed. The complete installer run
+  is a separate gate. The AAPT literal-mode correction remains in progress.
+- Core source acceptance is delivered at
+  `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, with owner receipt
+  `0fff0893c8faee2d2a6f72d5c703d5d9acdbe74a`. The coordinator read its exact
+  API/receipt blobs. This authorizes no dependency pin wave; CPP integration
+  remains unimplemented. See `research/release-gate-handoff.md`.
+- Next retained the no-ELF data rule. `research/elf-data-decision.md` records
+  the CPP producer investigation and required link-only dependency decisions.
+  Historical ZIPs remain ineligible. No CRT wrapping, stub relocation or
+  missing-input deletion is adopted.
+- Public classifier transport is delivered, but its canonical inventory
+  adapter remains unadopted. Next's final audit at `5fd42d5` reports no
+  accepted harness, reusable gate, uploader/verifier or API29/real-16-KiB
+  app-origin runtime receipt. Candidate/gate/promotion wiring stays pending.
+
+Remaining order: finish the AAPT correction and exact-head source/package
+CI; receive the link-only dependency model and implement a complete eligible
+producer; coordinate Core integration without an unauthorized dependency wave;
+receive and integrate the actual Next/release implementation pins; then run
+all acceptance gates before merge and branch/worktree closure.

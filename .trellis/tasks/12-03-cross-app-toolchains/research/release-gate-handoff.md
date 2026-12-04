@@ -1,18 +1,76 @@
 # Release-gate handoff — C++ cross-app toolchain
 
-Status: **amendment 4 contract adopted; producer and Next gate implementation pins and hosted acceptance are pending.** This note records the C++ handoff boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
+Status: **amendment 5 is current; amendment 1 release-record shapes are unchanged. Uploader, attestation-verifier and Next-UID gate implementation handoffs remain UNDELIVERED.** The accepted classifier and public source transport are separate, limited handoffs. This note records the C++ boundary. It does not add record fields, implement a verifier, or claim a candidate, gate, promotion, or release exists.
 
 ## Normative inputs and current evidence
 
-- Current immutable contract: `azurekiln2333/qflistudio-next` commit `bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, with verified `design.md` blob `9ea3fe76c25afe3e007d338c06b15d4dd84892fc`. Amendment 4 adds opaque ASCII identifiers. Amendment 3 adds canonical capability bytes, queryModes, compiled-ABI equality and post-accept semantic NUL rejection. Amendment 2's private snapshot rules remain in force.
-- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendments 2 through 4 leave those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 4 (`bd9a9e5...`) as the current `contractSha` value in producer and subsequent records.
-- Amendment 1's §13.1–13.3, `implement.md` S6/A28/A33/A34/A36 and release-gate draft §§2–9 define the producer, Next gate, record and attestation requirements. No contract amendment supplies a green Core implementation, Next harness, reusable gate, or release verifier.
+- Current immutable contract: `azurekiln2333/qflistudio-next` commit `67b384e0be946af43796852ceb920f15ee0b5c42` (amendment 5). Exact authority blobs are `design.md` `40c81bc0e2da3c9339ecaab8c0069627d92c637a`, `implement.md` `cc147c9026accc8ce5632305d81b9c73c28178cc`, and `research/amendment5-review-receipt.md` `2a0be7a9317f6caf8ad8f40047a21e12ffec86a0`, under `.trellis/tasks/12-02-cross-app-toolchains/`.
+- Amendment 5 defines decoded request and echoed lease `packageName`: complete fullmatch `[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+`, 3..223 decoded UTF-8 bytes. Decode JSON escapes first and preserve exact case and identity. Syntax admission, Next catalog/installed-identity checks, accepted-lease correlation and later action semantics remain separate. Its A46 vectors are requirements, not executed acceptance. The separate 200-character release `testApk.applicationId` limit is unchanged.
+- Amendment 4 (`bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`) is the predecessor, not the current authority. Its opaque ASCII identifier rule remains in force. Amendment 3's canonical capability bytes, queryModes, compiled-ABI equality and post-accept semantic NUL rejection, and amendment 2's private snapshot rules remain in force.
+- Adopted release-record shape source: amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb`, exact files under `.trellis/tasks/12-02-cross-app-toolchains/release-gate/` (`next-gate-contract-draft.md`, `next-gate-records.schema.json`, and the provenance, gate receipt, and promotion examples). Amendments 2 through 5 leave those release-record shapes unchanged. Use amendment 1 as the shape/schema source and amendment 5 (`67b384e0be946af43796852ceb920f15ee0b5c42`) as the current `contractSha` in producer and subsequent records.
+- Current design §13.1–13.3, `implement.md` S6/A28/A33/A34/A36 and the unchanged amendment 1 release-gate draft §§2–9 define the producer, Next gate, record and attestation requirements. No contract amendment supplies a green Core implementation, Next harness, reusable gate, or release verifier.
 - Contract source provenance: release research snapshot commit `21805d9fdb77d5c4eabfe4e928a6cbb41c768399`; it is not the current contract pin. The amendment 1 release-record shapes are an adopted contract, not hosted acceptance.
 - C++ task base: `c76e77028219d4eda1c757cd6d04d8b82c6047bc`. Accepted application rollout evidence (`46933817230`, attempt 1, success) and earlier rollout evidence are not toolchain candidate/gate evidence.
-- Current feature branch `feat/cross-app-toolchains` has no implementation receipt or `toolchain_candidate`, `toolchain_gate`, or `toolchain_promote` workflow jobs. Its `.github/workflows/app-installers.yml` retains the existing application/native jobs. This is source inspection only; no workflow was run.
+- Directly reviewed C++ source: `b04d963861be32c7b8a1f348823f64666e889074`, branch `feat/cross-app-toolchains`, open PR 4. At that SHA, `.github/workflows/app-installers.yml` has source, link-evidence and extension-smoke jobs but no `toolchain_candidate`, `toolchain_gate`, or `toolchain_promote` jobs. `.github/release-artifacts.json` retains the Android/OHOS application entries and has no `androidToolchain` entry. These are immutable source observations, not hosted gate results.
 - The current task `design.md` §“Producer and gate” requires the producer to leave Next UID assertions to Next. Its §“The implementation may add…” prohibits fabricated pins, a successful placeholder gate, and availability claims before acceptance.
 
 All identifiers, job results, hashes, sizes, versions, certificate fingerprints and source pins in the amendment 1 JSON examples are synthetic. Do not copy them into a producer, receipt, report, or release record as evidence.
+
+## Direct authority read receipt
+
+The requested Next contract worktree `E:/MyNewProjects/Temp/qflistudio-next-toolchain-contract-20261202` has moved to `E:/MyNewProjects/Temp/ARecyclerBin/qflistudio-next-toolchain-contract-20261202`. Direct Git worktree metadata identifies that registered detached worktree. Its current HEAD is not used as the contract pin. This update read the exact amendment-5 objects above with bounded Git source reads, including design §6.3 and §13, implementation S6/A46/§10, and the complete amendment-5 review receipt.
+
+Direct `git ls-tree -r -l` reads at amendment 1 and amendment 5 return the same five release-gate blobs:
+
+| Release-gate file | Unchanged Git blob at both commits |
+|---|---|
+| `next-gate-contract-draft.md` | `63d5e5dc721ffe712c5d24d4488fe153bf89f51d` |
+| `next-gate-records.schema.json` | `6a26e4ee516724c7555665e7a5e58bef126e1a20` |
+| `next-gate-provenance.example.json` | `38853ba6c27db992716cf1c4040194a2939eb5c3` |
+| `next-gate-receipt.example.json` | `b35fe86bcd6bbf0d86cee5231001386796fe5022` |
+| `next-gate-promotion.example.json` | `4e4a1aed7c89ba4e292a6b443bfce19bac63b79d` |
+
+This establishes unchanged filed source bytes, not schema-parser or runtime acceptance. No schema, record field or hash domain is changed by this handoff.
+
+## Accepted classifier source and public transport
+
+Central's accepted private signature-member classifier source is `azurekiln2333/qflistudio-release@3ae0f5b7648df0f3585cbdbb6fb2243b135383d2`. Its unchanged two-file public distribution is `azurekiln2333/qflistudio-signing-tools@a41ff44c81426da2fd8f0ace5d152984e6bbad8c`, repository ID `1482418527`, owner ID `43383580`. Direct bounded GitHub metadata confirms that public repository identity and both script tree entries. Direct local Git trees at the accepted private source, the public commit and the ignored-pair mutation source below show the same two blob IDs and byte sizes.
+
+The directly read central transport receipt is `azurekiln2333/qflistudio-release@e0c0a6df8ae179d497943aab9cf7881677101232`, path `.trellis/tasks/12-02-toolchain-signing/research/public-classifier-transport-receipt.md`, blob `5626e8ea883d83751b6d6d7ad2935fdeae66bfe7`. Its acceptance covers public source transport only. Its amendment-4 footer is historical; the exact Next amendment-5 authority above governs this handoff.
+
+| Required public source path | Raw bytes | Git blob | Owner-published raw SHA-256 |
+|---|---:|---|---|
+| `scripts/android_signing.py` | 32241 | `e67af3ffe94ace80e3a53cfe587f4355929f9ec0` | `0676d17520a6b9bb292baaf865cc42d60fea7dacdf5f37dd46ff6903d88de595` |
+| `scripts/VerifiedJarMetadata.java` | 7273 | `9303eae8579e2c4beab91a93c64c49a9612d5e15` | `dfcac1891adde25a6fadcbe26e27863fa3f9429cba325132d7aaf790336ec037` |
+
+The raw SHA-256 values are pins published in the immutable central receipt and public README, not hashes recomputed in this update. Before **either** script is used, a GitHub-hosted runner must acquire **both** from that full public commit and independently verify both raw byte sizes and SHA-256 values, repository/owner identity and blob pins. A missing or mismatching member fails closed. Keep the pair together in the same directory. Do not substitute a branch, latest revision, local copy or one-file-only fetch. This credential-free public route supersedes private cross-repository transport; it does not require a private central checkout or a cross-repository secret.
+
+Use JDK **17** and Android build-tools **35.0.0** on that hosted runner. Put the trusted JDK `bin` and matching build-tools executables on `PATH`. Set `ANDROID_SDK_ROOT` or `ANDROID_HOME`; if both are set, their resolved roots must be equal. The Java helper uses only `build-tools/35.0.0/lib/apksigner.jar` under that trusted root, and remains beside the Python script.
+
+The supported producer interface is only:
+
+```text
+python3 scripts/android_signing.py inventory --apk APK --output INVENTORY.json
+python3 scripts/android_signing.py compare-inventory --before INVENTORY.json --after FINAL.apk --output FINAL-INVENTORY.json
+```
+
+`inventory` does not sign or modify the APK. `compare-inventory` inventories the APK supplied to `--after`, not another JSON file, and requires exact ordered equality against the trusted `--before` inventory. Bind that baseline to the intended input APK bytes and keep those bytes stable during inspection. Python imports, other subcommands, the Java helper's internal output and `--aligned-intermediate` are not supported producer interfaces.
+
+The accepted raw output is an array of `{name,size,sha256}` records. `name` preserves the exact ZIP member name, including explicit directory entries; sizes and hashes describe uncompressed contents. Only authenticated verifier-used JAR signature members may be excluded; ignored or unproved signature-looking members remain substantive. This is **not** the canonical `apk-entry-inventory/1` `{path,size,sha256}` domain. The canonical adapter remains **UNADOPTED**. Do not rename `name` to `path`, strip directory entries, filter members or populate canonical payload-hash fields through an unreviewed conversion. Classifier/transport acceptance changes no release-record schema and supplies no accepted canonical adapter.
+
+A successful raw comparison alone does not establish an expected signer, authenticate the baseline, prove whole-APK byte equality, ZIP path safety, runtime compatibility, Next UID, or release eligibility. All package, signer, attestation and runtime gates remain separate.
+
+## Central hosted evidence: owner report versus direct reads
+
+The central owner supplied the following handoff. Direct evidence in this update is limited to immutable text/tree reads and bounded GitHub run/job metadata; no test log, artifact archive, signature bundle or runtime probe was read or executed.
+
+| Scope | Central-owner report | Direct reads in this update |
+|---|---|---|
+| Central PR #5 | Head `9aa4bf5755a84293d8cc6d6923b6404bf226f0ea`, run `47188227945`, success | Run API: exact head SHA, `pull_request`, attempt 1, completed/success. Jobs API: `acquisition-smoke`, `sdk-tools` and `lint-and-tests` all success. |
+| Central merged main | `0e3caf71d405f6358531eca8137688bc7a8d1131`, run `47189070271`, success; 186 tests plus real smoke; public pair verified before use | Run API: exact head SHA, `push`, attempt 1, completed/success. Jobs API: all three named jobs success. The 186-test count, real-smoke execution details and pre-use raw-hash verification remain owner-reported, not independently log-verified here. |
+| Owner-reported later ignored-pair mutation | `419a17baf20c7d7b7da6c369b5d41fabb2620b94`, run `47128772235`; source pair unchanged | Run API: exact head SHA, `push`, attempt 1, completed/success. Jobs API: all three named jobs success. Direct private Git tree: both accepted script blobs and byte sizes above are unchanged. No publication chronology is inferred from run IDs. |
+
+These central classifier/transport results are not C++ candidate/gate/promotion evidence. An `acquisition-smoke` job name or successful run metadata does not establish a Next-UID probe, an authenticated attestation-verifier profile, or any toolchain's release eligibility.
 
 ## Frozen C++ producer selector
 
@@ -74,15 +132,15 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 
 | Pin or identity | Required source and acceptance rule |
 |---|---|
-| `contractSha` | Exactly `bd9a9e5fd29ed2fbdaef3309efb719ea43fcbfcd`, the current amendment 4 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; do not use that predecessor as the current contract SHA. |
-| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files. Amendments 2 through 4 leave the shapes unchanged; no schema or record fields are inferred from their parser, snapshot or capability clarifications. |
-| `coreSha` | Reviewed full SHA of the merged green Core codec/catalog/shared receiver implementation. The C++ task receipt says this handoff was not delivered; no value may be invented. |
-| `nextSha` | Reviewed full SHA of the accepted Next reusable gate/harness implementation. It must be the exact reusable workflow reference and Next checkout revision. The amendment SHA is not automatically this implementation pin. |
+| `contractSha` | Exactly `67b384e0be946af43796852ceb920f15ee0b5c42`, the current amendment 5 contract commit. The adopted release-record shapes remain sourced from amendment 1 `a22773e89f6a04bfcb3006342c10da84fd1217cb`; neither amendment 1 nor amendment 4 is the current contract SHA. |
+| Release-record shapes/schema | Amendment 1 commit `a22773e89f6a04bfcb3006342c10da84fd1217cb` exact release-gate files, with the unchanged blobs recorded above. Amendments 2 through 5 leave the shapes unchanged; infer no new field or schema from parser, snapshot, capability or package-name clarifications. |
+| `coreSha` | Core source acceptance is delivered for `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`, with the exact owner receipt below. This closes external source acceptance only. It is not dependency-pin-wave authorization or a CPP integration receipt; the current product dependency is unchanged. |
+| `nextSha` | **UNDELIVERED:** reviewed full SHA and hosted receipt of the accepted Next reusable gate/harness, including actual Next-UID probes. It must be the exact reusable workflow reference and Next checkout revision. Neither amendment 5 nor the accepted classifier/publication SHA is this implementation pin. |
 | Producer `sourceSha` | Actual immutable active workflow SHA. Gate requires it to equal the producer run head SHA and reviewed caller workflow source. |
 | Producer/reusable workflow graph | Exact workflow paths and workflow IDs/source revisions, with direct output bindings, permissions, and step IDs reviewed at those immutable commits. |
-| Artifact upload implementation | Exact pinned artifact uploader action and reviewed `upload_candidate`, `upload_package_checks`, `upload_probe_report`, `upload_gate_evidence`, `upload_final` wrapper/source. Record the real action revision, wrapper source digest and hosted evidence. No action pin or uploader output may be fabricated. |
+| Artifact upload implementation | **UNDELIVERED:** exact pinned artifact uploader action and reviewed `upload_candidate`, `upload_package_checks`, `upload_probe_report`, `upload_gate_evidence`, `upload_final` wrapper/source with hosted evidence. Record the real action revision and wrapper source digest. The public classifier is not an uploader handoff; fabricate no action pin or output. |
 | OIDC/Sigstore attestation | `github-oidc-sigstore-v1`, issuer `https://token.actions.githubusercontent.com`; detached signature over canonical receipt-file bytes. Gate signer is the exact Next reusable workflow; promotion signer is the reviewed producer promotion job. Keep raw bearer tokens and private credentials out of artifacts/logs. |
-| Attestation verifier/trust root | Exact pinned official verifier, version/action or binary digest, trust-root policy and hosted verification profile. Cryptographically verify the same certificate result's subject, caller workflow/source, signer workflow/full digest, GitHub-hosted runner, and exact producer run **and attempt** invocation. Predicate JSON or caller-filled identity is not authentication. |
+| Attestation verifier/trust root | **UNDELIVERED:** exact pinned official verifier, version/action or binary digest, trust-root policy and hosted verification profile. Cryptographically verify the same certificate result's subject, caller workflow/source, signer workflow/full digest, GitHub-hosted runner, and exact producer run **and attempt** invocation. Predicate JSON or caller-filled identity is not authentication. The APK signature-member classifier is not this verifier. |
 | Next generated plan and test closure | Actual generator and catalog paths/raw blob hashes at `nextSha`, with every transitive case/fixture source pinned. The generated candidate-specific canonical execution plan has its own digest; it is not the generator/catalog source digest. Receipt writer and release verifier independently regenerate and compare it. |
 | Emulator inputs | Exact API 29 and API 35+ system-image package, revision and archive SHA-256, plus exact Next/instrumentation/core build inputs and hosted job IDs/results. Observe the required page sizes and runtime identities in the probe. |
 | Runtime inputs | For every packaged toolchain runtime, pin source archive/revision and hash, build-input repository/full source SHA/path/size/hash, and both final post-strip ABI output path/size/hash values. If a separate producer supplies a runtime, also pin its exact producer run/attempt, artifact ID/archive/member hashes, successful jobs, reviewed upload graph and authenticated runtime-build receipt. Never select a latest runtime artifact. |
@@ -90,10 +148,57 @@ Independent review of the proposed boundary found **no claim that C++ CI fabrica
 
 Before eligibility, hosted validation must cover closed schema plus semantic/canonicalization rules; direct-output/source-substitution and cross-attempt negatives; API/artifact/member truth; signer/caller/run-attempt identity including rerun negatives; generated plan and transitive test-source closure; candidate/test payload equality; actual API29 and 16 KiB Next-UID probes; failed/skipped/missing cases; and promotion original-member equality. If the pinned verifier cannot expose authenticated required claims, fail closed and resolve that verifier-profile blocker; do not downgrade to predicate-only or self-reported checks.
 
+## Open eligibility blockers and owners
+
+- **Uploader / attestation-verifier / Next UID: UNDELIVERED.** Next and release owners must supply exact implementation pins and hosted receipts. Classifier/transport acceptance supplies none of those proofs.
+- **Core source accepted; CPP integration pending.** The exact owner receipt below closes source acceptance. It grants no dependency-pin wave or device/runtime acceptance.
+- **Canonical inventory adapter: UNADOPTED.** Next/release owners must resolve that separate proposal before treating the accepted raw classifier array as the canonical payload-hash domain. Preserve the amendment 1 schema.
+- **ELF data correction pending; no exception.** On December 4, the Next owner explicitly retained extracted-ELF rejection and assigned the CPP producer either a corrected no-ELF data ZIP or an explicit separately reviewed dependency-model amendment. Historical ZIPs remain ineligible. See `elf-data-decision.md` for the representation gaps; no gate is relaxed.
+
+## December 4 Core source acceptance and Next gate delta
+
+The CPP coordinator directly read the immutable Core owner receipt at
+`0fff0893c8faee2d2a6f72d5c703d5d9acdbe74a`, path
+`.trellis/tasks/12-03-cross-app-toolchains/research/accepted-merge-receipt.md`,
+blob `2adbaa469ba2178c3a903ff133572d4a7ddf1ad5`. It accepts source merge
+`97cad7ed134f6f9f3f1dae00a1a4a51586b4a524` from PR 5 head
+`552f57d416fb63e03f598b2da5f467275d46752f`. The receipt reports all nine jobs
+successful in Core run `47254204593` attempt 1 and both consumer jobs
+successful in run `47254204633` attempt 1. Central separately records this
+bounded acceptance at `849fae887fca746059b0b2d0cc55ca0e38bd5e7d`,
+`validation.md` blob `3b79b05575dfa763b5274dbaf234c0bc188e44e7`.
+
+The coordinator also directly read generator blob
+`a9f3e0142a5f57e4af02c98962518e3eb7b9d5dd` at the accepted Core merge:
+
+```text
+dart run tool/interop/canonicalize_capabilities.dart --input INPUT --output OUTPUT --digest-output DIGEST [--check]
+```
+
+Canonical UTF-8 and the 64-byte lowercase ASCII digest have no terminal LF.
+The CLI requires a GitHub-hosted Actions runner. Exports are
+`package:qfli_studio_core/interop/interop_toolchain.dart` and OHOS
+`interop/ohos/receiver/v1/index.ets`, including
+`createInteropReceiverHost(ports: ReceiverPorts)`. The source receipt does not
+prove OS identity injection, URI grants, runtime stop, preview lifetime,
+device execution, signing or promotion. Integration/API coordination remains
+with Core; no CPP dependency or workflow pin is changed here.
+
+The Next owner's final audit at main
+`5fd42d5127c22d735603470436127cfd6da31e37` reports no accepted Next-UID harness,
+reusable gate, generator/catalog, uploader wrapper, attestation/verifier/trust
+root, `android-toolchain-gate.yml`, `toolchain/gate` or `androidTest` tree.
+No API 29 or observed real-16-KiB two-APK app-origin runtime receipt exists.
+Reported native `47240291406`/`144729823795`, host
+`47240291476`/`144739542657`, and installer
+`47240291459`/`144750666677` results remain static/packaging evidence only.
+
 ## Historical amendment 2 boundary review
 
 I read amendment 1's immutable record/graph, probe, attestation and promotion requirements alongside the amendment 2 exact design diff (commit `9e74ae678acf87573700161c38bc83e4aa09334f`, blob `e791debc8f9518009ba3b412461cce8ca1244cae`) and the C++ task boundary/current workflow. Amendment 2 clarifies request parsing and Next-owned project snapshot leases and leaves the adopted release-record shapes unchanged. The boundary assigns Next UID proof to the Next-owned API29/16 KiB gate and requires actual post-upload IDs in later receipts. Current C++ workflow contains no candidate/gate/promotion jobs, so this confirms no current p9 implementation or hosted acceptance. It does not establish that a CI run has passed.
 
 ## Limits of this handoff
 
-This is a source-backed contract handoff only. No schema parser, test, build, install, emulator, analysis, dependency operation, or artifact download was run. No release-gate action/verifier pin, Core green SHA, Next harness green SHA, receipt, Next UID observation, candidate artifact, final artifact, or hosted gate conclusion is asserted here. Coordinator owns pin adoption, workflow implementation/review, Git operations, hosted CI and release eligibility.
+This is a source-backed contract and classifier-transport handoff only. This update edits only `.trellis/tasks/12-03-cross-app-toolchains/research/release-gate-handoff.md`; it changes no product source, workflow, schema or dependency pin and leaves other agents' changes untouched. No local script, parser, hash computation, check, test, lint, build, install, emulator, analysis, dependency operation, artifact download or Git mutation was run. Direct immutable-source and run/job metadata observations are separated above from central-owner reports.
+
+No uploader/verifier adoption, Core dependency-pin authorization, green Next harness pin, authenticated toolchain candidate/gate/promotion receipt, Next UID observation, eligible final artifact, release conclusion or signing authorization is established here. The central classifier/transport evidence does not close those gates or the ELF exception. Coordinator owns Git publication, remaining pin receipts, workflow implementation/review, hosted validation and release eligibility.

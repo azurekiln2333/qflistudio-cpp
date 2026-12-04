@@ -93,6 +93,9 @@ receipts separately. A contract commit never supplies a runtime or release pin.
   machine, ET_DYN, entry, interpreter and LOAD alignment afterward.
 - Retain exact failed hosted diagnostics before changing output grammar.
   Synthetic parser cases must represent the tool output actually observed.
+- The public process fixture must pin GCC's transitive assembler/linker
+  lookup with a fixture-only absolute `-B` directory. An absolute compiler
+  alone still searches for `as`/`ld`; keep production's sanitized PATH intact.
 
 ## 7. Wrong vs Correct
 
