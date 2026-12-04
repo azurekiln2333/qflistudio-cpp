@@ -56,6 +56,17 @@ def _json_bytes(request: dict[str, object]) -> bytes:
     return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _escaped_ascii_package_request(request: dict[str, object]) -> bytes:
+    """Spell every decoded package byte as a JSON Unicode escape."""
+    package = request["lease"]["packageName"]
+    literal = json.dumps(package).encode("ascii")
+    escaped = b'"' + b"".join(
+        f"\\u{byte:04x}".encode("ascii") for byte in package.encode("ascii")
+    ) + b'"'
+    return _json_bytes(request).replace(
+        b'"packageName":' + literal, b'"packageName":' + escaped, 1)
+
+
 def _compile_harness(directory: Path) -> Path:
     missing = [path for path in (FIXTURE, REQUEST_SOURCE, EVENT_SOURCE) if not path.is_file()]
     if missing:
@@ -229,6 +240,121 @@ def main() -> int:
                     request["lease"]["longVersionCode"] = version
                     with self.subTest(version=version):
                         self.assert_preaccept_rejection(self.parse_request(request))
+
+            def test_a46_package_segments_and_catalog_names_echo_exactly(self):
+                # These are the eleven exact design section-2 IDs, not a
+                # driver allowlist. Catalog admission belongs to Next.
+                packages = (
+                    "a.b", "a.B", "A.B0_", "com.Example_tool.V2", "a.class",
+                    "com.azurekiln.qfli.cpp.toolchain",
+                    "com.azurekiln.qfli.dart.toolchain",
+                    "com.azurekiln.qfli.go.toolchain",
+                    "com.azurekiln.qfli.java.toolchain",
+                    "com.azurekiln.qfli.json.toolchain",
+                    "com.azurekiln.qfli.script.toolchain",
+                    "com.azurekiln.qfli.note.toolchain",
+                    "com.azurekiln.qfli.pyflow.toolchain",
+                    "com.azurekiln.qfli.rust.toolchain",
+                    "com.azurekiln.qfli.sql.toolchain",
+                    "com.azurekiln.qfli.web.toolchain",
+                )
+                for package in packages:
+                    with self.subTest(package=package):
+                        request = _base_request()
+                        request["lease"]["packageName"] = package
+                        result = self.parse_request(request)
+                        self.assertEqual(result.returncode, 0,
+                                         result.stderr.decode("utf-8", "replace"))
+                        records = self.event_records(result)
+                        self.assertEqual([record["event"] for record in records],
+                                         ["accepted", "done"])
+                        self.assertEqual(records[0]["lease"], request["lease"])
+
+            def test_a46_package_byte_boundaries_apply_after_json_decoding(self):
+                for length in (3, 128, 129, 200, 201, 222, 223, 224, 255, 256):
+                    package = "a." + "b" * (length - 2)
+                    request = _base_request()
+                    request["lease"]["packageName"] = package
+                    self.assertEqual(len(package.encode("utf-8")), length)
+                    for spelling, raw in (("literal", _json_bytes(request)),
+                                          ("escaped", _escaped_ascii_package_request(request))):
+                        with self.subTest(length=length, spelling=spelling):
+                            result = self.parse_request(request, raw=raw)
+                            if length > 223:
+                                self.assert_preaccept_rejection(result)
+                                continue
+                            self.assertEqual(result.returncode, 0,
+                                             result.stderr.decode("utf-8", "replace"))
+                            records = self.event_records(result)
+                            self.assertEqual([record["event"] for record in records],
+                                             ["accepted", "done"])
+                            self.assertEqual(records[0]["lease"], request["lease"])
+
+            def test_a46_literal_and_mixed_escape_packages_have_the_same_identity(self):
+                request = _base_request()
+                request["lease"]["packageName"] = "a.b"
+                literal = self.parse_request(request)
+                self.assertEqual(literal.returncode, 0,
+                                 literal.stderr.decode("utf-8", "replace"))
+                raw = _json_bytes(request).replace(
+                    b'"packageName":"a.b"', b'"packageName":"\\u0061\\u002eb"', 1)
+                escaped = self.parse_request(request, raw=raw)
+                self.assertEqual(escaped.returncode, 0,
+                                 escaped.stderr.decode("utf-8", "replace"))
+                self.assertEqual(escaped.stdout, literal.stdout)
+                self.assertEqual(self.event_records(escaped)[0]["lease"], request["lease"])
+
+            def test_a46_package_rejects_invalid_segments_unicode_and_types(self):
+                packages = (
+                    "", "a", "ab", "android", ".a", "a.", "a..b", ".", "..",
+                    "1a.b", "_a.b", "a.1b", "a._b", "a.$b",
+                    "a.b-c", "a.b+c", "a/b", "a\\b", "a:b", 'a."b', "a.%62",
+                    "a.b\r\n", "é.b", "a.中", "ａ.b", "a．b",
+                    "a.\u2028b", "a.\u2029b", "a.🙂",
+                    None, 1, True, [], {},
+                )
+                for package in packages:
+                    with self.subTest(package=package):
+                        request = _base_request()
+                        request["lease"]["packageName"] = package
+                        self.assert_preaccept_rejection(self.parse_request(request))
+
+            def test_a46_package_fullmatch_rejects_controls_space_and_del_anywhere(self):
+                for codepoint in (*range(0x21), 0x7f):
+                    character = chr(codepoint)
+                    for package in (character + "a.b", "a" + character + ".b",
+                                    "a.b" + character):
+                        with self.subTest(codepoint=codepoint, package=package):
+                            request = _base_request()
+                            request["lease"]["packageName"] = package
+                            self.assert_preaccept_rejection(self.parse_request(request))
+
+            def test_a46_package_escaped_spelling_does_not_bypass_fullmatch(self):
+                for package in ("a.b\x00", " a.b", "a. b", "a.\tb", "a.b\r",
+                                "a.b\n", "a.b\r\n", "a/b", "a\\b"):
+                    with self.subTest(package=package):
+                        request = _base_request()
+                        request["lease"]["packageName"] = package
+                        self.assert_preaccept_rejection(self.parse_request(
+                            request, raw=_escaped_ascii_package_request(request)))
+
+            def test_a46_package_duplicate_decoded_keys_fail_before_acceptance(self):
+                request = _base_request()
+                request["lease"]["packageName"] = "a.b"
+                member = b'"packageName":"a.b"'
+                for duplicate in (b',"packageName":"a.b"',
+                                  b',"package\\u004eame":"\\u0061\\u002eb"'):
+                    with self.subTest(duplicate=duplicate):
+                        raw = _json_bytes(request).replace(member, member + duplicate, 1)
+                        self.assert_preaccept_rejection(self.parse_request(request, raw=raw))
+
+            def test_a46_valid_other_package_precedes_semantic_bad_request(self):
+                request = _base_request()
+                request["lease"]["packageName"] = "com.azurekiln.qfli.sql.toolchain"
+                del request["action"]
+                result = self.parse_request(request)
+                self.assert_semantic_rejection(result, "wrong_type")
+                self.assertEqual(self.event_records(result)[0]["lease"], request["lease"])
 
             def test_request_size_limit_includes_the_json_envelope(self):
                 raw = _json_bytes(_base_request())

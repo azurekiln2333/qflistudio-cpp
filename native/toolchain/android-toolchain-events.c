@@ -507,9 +507,11 @@ qfli_toolchain_request_status qfli_toolchain_events_write_accepted(
         writer->sequence != 0u) {
         return QFLI_TOOLCHAIN_REQUEST_INVALID_ARGUMENT;
     }
+    /* The request parser validated the decoded lease. Preserve every legal
+     * amendment-5 package name, including names above the old 128-byte cap. */
     if (request->package_name == NULL || request->long_version_code == NULL ||
         request->abi == NULL || request->manifest_sha256 == NULL ||
-        !bounded_field(request->package_name, 128u) ||
+        !bounded_field(request->package_name, 223u) ||
         !bounded_field(request->long_version_code, 20u) ||
         !bounded_field(request->abi, 16u) ||
         !bounded_field(request->manifest_sha256, 64u) ||

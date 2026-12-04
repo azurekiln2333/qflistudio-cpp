@@ -823,11 +823,12 @@ static bool valid_path_text(const char *text, size_t length, bool absolute,
     return true;
 }
 
-/* Android package name: at least two dot-separated segments. Each segment
- * starts with a letter and continues with letters, digits or underscore. No
- * empty segment, leading/trailing dot or other character is accepted. */
+/* Amendment 5: the complete decoded ASCII package name is 3..223 bytes.
+ * Require at least two dot-separated, letter-leading segments; remaining
+ * segment characters are ASCII letters, digits or underscore. No catalog or
+ * installed-package identity check belongs to this preaccept syntax stage. */
 static bool valid_package_name(const char *text, size_t length) {
-    if (length == 0 || length > 255u) return false;
+    if (length < 3u || length > 223u) return false;
     size_t segments = 0;
     size_t index = 0;
     while (index < length) {

@@ -108,6 +108,161 @@ def _compile_command(command: list[str], description: str) -> None:
         )
 
 
+# Linked only into the hosted test executable. Faults enter at real syscall
+# boundaries; production source has no environment-controlled test hooks.
+DRIVER_FAULT_WRAPPERS = r'''
+#define _GNU_SOURCE 1
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static pid_t owner;
+static char fault[96];
+static bool expired;
+static unsigned int phase;
+static unsigned int pending_verifications;
+static unsigned int hot_reads;
+static int hot_fd = -1;
+static bool hot_ready;
+static bool proc_failed_once;
+
+__attribute__((constructor)) static void initialize_fault(void) {
+    owner = getpid();
+    const char *value = getenv("QFLI_DRIVER_TEST_FAULT");
+    if (value != NULL) (void)snprintf(fault, sizeof(fault), "%s", value);
+}
+
+static void trigger_at(const char *boundary) {
+    if (getpid() != owner) return;
+    const size_t length = strlen(boundary);
+    if (strncmp(fault, boundary, length) != 0 || fault[length] != '-') return;
+    if (strcmp(fault + length, "-cancel") == 0) (void)raise(SIGTERM);
+    if (strcmp(fault + length, "-timeout") == 0) expired = true;
+}
+
+int __real_clock_gettime(clockid_t clock_id, struct timespec *value);
+int __wrap_clock_gettime(clockid_t clock_id, struct timespec *value) {
+    const int result = __real_clock_gettime(clock_id, value);
+    if (result == 0 && clock_id == CLOCK_MONOTONIC && expired) value->tv_sec += 3600;
+    return result;
+}
+
+pid_t __real_getpgrp(void);
+pid_t __wrap_getpgrp(void) {
+    const pid_t result = __real_getpgrp();
+    if (getpid() == owner) {
+        ++phase;
+        if (phase == 1u) trigger_at("before-compile-fork");
+        if (phase == 2u) trigger_at("before-link-fork");
+        if (phase == 3u) trigger_at("before-run-fork");
+    }
+    return result;
+}
+
+ssize_t __real_read(int fd, void *buffer, size_t capacity);
+ssize_t __wrap_read(int fd, void *buffer, size_t capacity) {
+    if (getpid() == owner && phase == 3u && fd > STDERR_FILENO &&
+        capacity == 8192u && strncmp(fault, "hot-", 4u) == 0) {
+        struct stat status;
+        if (hot_fd < 0 && fstat(fd, &status) == 0 && S_ISFIFO(status.st_mode)) hot_fd = fd;
+        if (fd == hot_fd) {
+            if (!hot_ready) {
+                const ssize_t amount = __real_read(fd, buffer, capacity);
+                if (amount > 0) hot_ready = true;
+                return amount;
+            }
+            /* Model a perpetually readable pipe deterministically, including
+             * after the retained output cap. The other pipe remains real. */
+            const struct timespec delay = {0, 1000000L};
+            (void)nanosleep(&delay, NULL);
+            memset(buffer, 'x', capacity);
+            if (++hot_reads == 64u) trigger_at("hot");
+            return (ssize_t)capacity;
+        }
+    }
+    return __real_read(fd, buffer, capacity);
+}
+
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if ((flags & O_CREAT) != 0) {
+        va_list arguments;
+        va_start(arguments, flags);
+        mode = (mode_t)va_arg(arguments, int);
+        va_end(arguments);
+    }
+    long parent = 0, thread = 0;
+    int used = 0;
+    if (getpid() == owner && phase == 3u &&
+        sscanf(path, "/proc/%ld/task/%ld/children%n", &parent, &thread, &used) == 2 &&
+        used > 0 && path[used] == '\0' && parent == thread &&
+        ((strcmp(fault, "proc-root") == 0 && parent == (long)owner) ||
+         (strcmp(fault, "proc-subtree") == 0 && parent != (long)owner) ||
+         (strcmp(fault, "proc-once") == 0 && parent == (long)owner &&
+          !proc_failed_once))) {
+        if (strcmp(fault, "proc-once") == 0) proc_failed_once = true;
+        errno = EACCES;
+        return -1;
+    }
+    return __real_open(path, flags, mode);
+}
+
+static bool fd_ends_with(int fd, const char *suffix, bool private_path) {
+    char link[64], path[8192];
+    (void)snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    const ssize_t length = readlink(link, path, sizeof(path) - 1u);
+    if (length < 0 || (size_t)length >= sizeof(path) - 1u) return false;
+    path[length] = '\0';
+    const size_t suffix_length = strlen(suffix);
+    return (size_t)length >= suffix_length &&
+        strcmp(path + (size_t)length - suffix_length, suffix) == 0 &&
+        (!private_path || strstr(path, "/.qfli-toolchain-") != NULL);
+}
+
+int __real_fchmod(int fd, mode_t mode);
+int __wrap_fchmod(int fd, mode_t mode) {
+    const int result = __real_fchmod(fd, mode);
+    if (result == 0 && getpid() == owner) {
+        if (mode == 0500 && fd_ends_with(fd, "/project", true)) trigger_at("snapshot");
+        if (mode == 0400 && fd_ends_with(fd, "/program.pending.so", true)) {
+            ++pending_verifications;
+            if (pending_verifications == 1u) trigger_at("verified");
+            if (pending_verifications == 2u) trigger_at("prepublish");
+        }
+        if (mode == 0400 && fd_ends_with(fd, "/program.so", false)) trigger_at("published");
+    }
+    return result;
+}
+
+int __real_unlinkat(int directory, const char *name, int flags);
+int __wrap_unlinkat(int directory, const char *name, int flags) {
+    const int result = __real_unlinkat(directory, name, flags);
+    if (result == 0 && flags == AT_REMOVEDIR &&
+        strncmp(name, ".qfli-toolchain-", strlen(".qfli-toolchain-")) == 0)
+        trigger_at("finished");
+    return result;
+}
+
+pid_t __real_waitpid(pid_t child, int *status, int options);
+pid_t __wrap_waitpid(pid_t child, int *status, int options) {
+    if (getpid() == owner && strcmp(fault, "wait-never-ready") == 0 &&
+        (options & WNOHANG) != 0) return 0;
+    return __real_waitpid(child, status, options);
+}
+'''
+
+
 def _compile_host_inputs(directory: Path) -> Path:
     required = (*DRIVER_SOURCES, *DRIVER_HEADERS, TOOL_FIXTURE, PROGRAM_FIXTURE)
     missing = [path for path in required if not path.is_file()]
@@ -150,13 +305,19 @@ def _compile_host_inputs(directory: Path) -> Path:
         "libc++_shared.so hosted runtime fixture",
     )
 
+    wrapper_source = directory / "driver-fault-wrappers.c"
+    wrapper_source.write_text(DRIVER_FAULT_WRAPPERS, encoding="ascii")
+    wrapper_flags = [f"-Wl,--wrap={name}" for name in
+                     ("clock_gettime", "getpgrp", "read", "open", "fchmod",
+                      "unlinkat", "waitpid")]
     driver = native / "libqfli_toolchain.so"
     _compile_command(
         [gcc, "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie",
          "-DQFLI_DRIVER_HOST_TEST=1",
          "-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
          "-Wl,-z,relro,-z,now", "-pthread", "-I", str(TOOLCHAIN),
-         *(str(path) for path in DRIVER_SOURCES), "-ldl", "-o", str(driver)],
+         *(str(path) for path in DRIVER_SOURCES), str(wrapper_source),
+         *wrapper_flags, "-ldl", "-o", str(driver)],
         "public Android toolchain driver hosted PIE",
     )
     for name in NATIVE_NAMES:
@@ -193,7 +354,8 @@ def _reject_json_constant(token: str) -> object:
 
 
 def _parse_jsonl(test: unittest.TestCase,
-                 result: subprocess.CompletedProcess[bytes]) -> list[dict[str, object]]:
+                 result: subprocess.CompletedProcess[bytes], *,
+                 expected_lease: dict[str, object] | None = None) -> list[dict[str, object]]:
     test.assertLessEqual(len(result.stdout), 1024 * 1024)
     lines = result.stdout.splitlines(keepends=True)
     test.assertTrue(lines, result.stderr.decode("utf-8", "replace"))
@@ -232,7 +394,7 @@ def _parse_jsonl(test: unittest.TestCase,
     test.assertEqual(sum(record["event"] in ("done", "error") for record in records), 1)
     test.assertIn(records[-1]["event"], ("done", "error"))
     test.assertEqual(records[-1]["exitCode"], result.returncode)
-    test.assertEqual(records[0]["lease"], LEASE)
+    test.assertEqual(records[0]["lease"], LEASE if expected_lease is None else expected_lease)
     for record in records:
         if record["event"] in ("stdout", "stderr"):
             test.assertIsInstance(record["text"], str)
@@ -386,7 +548,8 @@ def main() -> int:
 
             def invoke(self, *, request: dict[str, object] | None = None,
                        raw_request: bytes | None = None,
-                       input_bytes: bytes = b"", timeout: float = 20.0
+                       input_bytes: bytes = b"", timeout: float = 20.0,
+                       fault: str = ""
                        ) -> subprocess.CompletedProcess[bytes]:
                 if request is not None and raw_request is not None:
                     raise ValueError("request and raw_request are mutually exclusive")
@@ -403,6 +566,7 @@ def main() -> int:
                     cwd=self.paths["project"], stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True, close_fds=True,
+                    env={**os.environ, "QFLI_DRIVER_TEST_FAULT": fault},
                 )
                 self.driver_group_id = process.pid
                 try:
@@ -442,12 +606,15 @@ def main() -> int:
                     process.returncode, stdout, stderr,
                 )
 
-            def records(self, result: subprocess.CompletedProcess[bytes]) -> list[dict[str, object]]:
-                return _parse_jsonl(self, result)
+            def records(self, result: subprocess.CompletedProcess[bytes], *,
+                        expected_lease: dict[str, object] | None = None) -> list[dict[str, object]]:
+                return _parse_jsonl(self, result, expected_lease=expected_lease)
 
             def assert_correlated_error(self, result: subprocess.CompletedProcess[bytes],
-                                        code: str | None = None) -> list[dict[str, object]]:
-                records = self.records(result)
+                                        code: str | None = None, *,
+                                        expected_lease: dict[str, object] | None = None
+                                        ) -> list[dict[str, object]]:
+                records = self.records(result, expected_lease=expected_lease)
                 self.assertEqual(records[-1]["event"], "error")
                 self.assertNotEqual(result.returncode, 0)
                 if code is not None:
@@ -455,8 +622,17 @@ def main() -> int:
                 self.assertEqual(records[-1]["exitCode"], result.returncode)
                 return records
 
+            def assert_preaccept_rejection(self, result: subprocess.CompletedProcess[bytes]) -> None:
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, b"QFLI toolchain: invalid request\n")
+                self.assertLessEqual(len(result.stderr), 4096)
+                self.assert_no_tool_invocation()
+                self.assertFalse((self.paths["project"] / ".qfli-user-main-ran").exists())
+
             def assert_no_tool_invocation(self) -> None:
-                self.assertFalse((self.paths["native"] / ".fixture-role-1.log").exists())
+                for role in (1, 2, 3):
+                    self.assertFalse((self.paths["native"] / f".fixture-role-{role}.log").exists())
                 self.assertEqual(list(self.paths["output"].iterdir()), [])
 
             def test_compile_emits_typed_hashed_artifact_without_running_main(self) -> None:
@@ -494,7 +670,7 @@ def main() -> int:
                 self.assertIn("--target=x86_64-linux-android21", calls[0])
                 self.assertIn("-std=c17", calls[0])
                 self.assertIn("-c", calls[0])
-                self.assertIn("main.c", calls[0])
+                self.assertIn("./main.c", calls[0])
                 self.assertTrue(any(argument.startswith("--ld-path=") for argument in calls[1]))
                 self.assertIn("-shared", calls[1])
                 linker_log = (self.paths["native"] / ".fixture-role-2.log").read_text(
@@ -674,6 +850,121 @@ def main() -> int:
                                  ["accepted", "error"])
                 self.assert_no_tool_invocation()
 
+            def test_a46_valid_package_syntax_is_echoed_before_owner_action_error(self) -> None:
+                # The portable driver has no independent selected-package
+                # facts. Next owns catalog/host exclusion and installed identity.
+                packages = (
+                    "a.b", "a.B", "A.B0_", "com.Example_tool.V2", "a.class",
+                    "com.azurekiln.qfli.sql.toolchain", "com.azurekiln.qflistudio",
+                    *("a." + "b" * (length - 2)
+                      for length in (128, 129, 200, 201, 222, 223)),
+                )
+                for package in packages:
+                    with self.subTest(package=package):
+                        request = _base_request(self.paths)
+                        request["action"] = "execute-shell"
+                        request["lease"]["packageName"] = package
+                        result = self.invoke(request=request)
+                        records = self.assert_correlated_error(
+                            result, "unsupported_action", expected_lease=request["lease"])
+                        self.assertEqual([record["event"] for record in records],
+                                         ["accepted", "error"])
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stderr, b"")
+                        self.assert_no_tool_invocation()
+
+            def test_a46_escaped_package_names_use_decoded_length_and_identity(self) -> None:
+                for length in (3, 222, 223, 224, 256):
+                    package = "a." + "b" * (length - 2)
+                    request = _base_request(self.paths)
+                    request["action"] = "execute-shell"
+                    request["lease"]["packageName"] = package
+                    escaped = b'"' + b"".join(
+                        f"\\u{byte:04x}".encode("ascii") for byte in package.encode("ascii")
+                    ) + b'"'
+                    raw = _encode_request(request).replace(
+                        b'"packageName":' + json.dumps(package).encode("ascii"),
+                        b'"packageName":' + escaped, 1)
+                    with self.subTest(length=length):
+                        result = self.invoke(raw_request=raw)
+                        if length > 223:
+                            self.assert_preaccept_rejection(result)
+                            continue
+                        records = self.assert_correlated_error(
+                            result, "unsupported_action", expected_lease=request["lease"])
+                        self.assertEqual([record["event"] for record in records],
+                                         ["accepted", "error"])
+                        self.assertEqual(result.stderr, b"")
+                        self.assert_no_tool_invocation()
+
+            def test_a46_invalid_package_syntax_has_fixed_preaccept_rejection(self) -> None:
+                packages = (
+                    "", "a", "ab", "android", ".a", "a.", "a..b", ".", "..",
+                    "1a.b", "_a.b", "a.1b", "a._b", "a.$b",
+                    "a.b-c", "a.b+c", "a/b", "a\\b", "a:b", 'a."b', "a.%62",
+                    " a.b", "a. b", "a.b ", "a.\tb", "a.b\r", "a.b\n",
+                    "a.b\r\n", "a.b\x00", "a.b\x7f", "é.b", "a.中", "ａ.b", "a．b",
+                    "a.\u2028b", "a.\u2029b", "a.🙂", None, 1, True, [], {},
+                    *("a." + "b" * (length - 2) for length in (224, 255, 256)),
+                )
+                for package in packages:
+                    with self.subTest(package=package):
+                        request = _base_request(self.paths)
+                        request["lease"]["packageName"] = package
+                        self.assert_preaccept_rejection(self.invoke(request=request))
+                missing = _base_request(self.paths)
+                del missing["lease"]["packageName"]
+                self.assert_preaccept_rejection(self.invoke(request=missing))
+
+            def test_a46_package_escaped_controls_and_duplicate_keys_are_preaccept(self) -> None:
+                request = _base_request(self.paths)
+                request["lease"]["packageName"] = "a.b"
+                member = b'"packageName":"a.b"'
+                for spelling in (b'"a.b\\u0000"', b'"\\u0020a.b"', b'"a.\\u0020b"',
+                                 b'"a.\\u0009b"', b'"a.b\\u000d"', b'"a.b\\u000a"',
+                                 b'"a.b\\r\\n"', b'"a\\u002fb"', b'"a\\/b"',
+                                 b'"a\\u005cb"'):
+                    with self.subTest(spelling=spelling):
+                        raw = _encode_request(request).replace(
+                            member, b'"packageName":' + spelling, 1)
+                        self.assert_preaccept_rejection(self.invoke(raw_request=raw))
+                for duplicate in (b',"packageName":"a.b"',
+                                  b',"package\\u004eame":"\\u0061\\u002eb"'):
+                    with self.subTest(duplicate=duplicate):
+                        raw = _encode_request(request).replace(member, member + duplicate, 1)
+                        self.assert_preaccept_rejection(self.invoke(raw_request=raw))
+
+            def test_a46_valid_other_package_keeps_later_semantic_errors_correlated(self) -> None:
+                for package in ("com.azurekiln.qfli.sql.toolchain", "a." + "b" * 221):
+                    for field, value in (("action", None), ("argv", ["before\x00after"])):
+                        with self.subTest(package=package, field=field):
+                            request = _base_request(self.paths)
+                            request["lease"]["packageName"] = package
+                            if field == "action":
+                                del request[field]
+                            else:
+                                request[field] = value
+                            result = self.invoke(request=request)
+                            records = self.assert_correlated_error(
+                                result, "bad_request", expected_lease=request["lease"])
+                            self.assertEqual([record["event"] for record in records],
+                                             ["accepted", "error"])
+                            self.assertEqual(result.stderr, b"")
+                            self.assert_no_tool_invocation()
+
+            def test_a46_test_oracle_still_rejects_a_mismatching_accepted_lease(self) -> None:
+                # This guards the test expectation, not the Next/Core cleanup
+                # implementation, whose correlation gate is independently owned.
+                request = _base_request(self.paths)
+                request["action"] = "execute-shell"
+                request["lease"]["packageName"] = "com.azurekiln.qfli.sql.toolchain"
+                result = self.invoke(request=request)
+                self.assert_correlated_error(
+                    result, "unsupported_action", expected_lease=request["lease"])
+                with self.assertRaises(AssertionError):
+                    self.records(result)
+                self.assert_no_tool_invocation()
+
             def test_untrusted_requests_fail_before_acceptance_with_fixed_diagnostic(self) -> None:
                 valid = _base_request(self.paths)
                 unknown_key = dict(valid)
@@ -688,14 +979,196 @@ def main() -> int:
                 for label, raw_request in cases:
                     with self.subTest(case=label):
                         result = self.invoke(raw_request=raw_request)
-                        self.assertEqual(result.returncode, 2)
-                        self.assertEqual(result.stdout, b"")
-                        self.assertEqual(
-                            result.stderr,
-                            b"QFLI toolchain: invalid request\n",
-                        )
+                        self.assert_preaccept_rejection(result)
                         self.assertNotIn(b"do-not-reflect-this-value", result.stderr)
+
+            def assert_no_artifact_or_workspace(self, records: list[dict[str, object]]) -> None:
+                self.assertFalse(any(record["event"] == "artifact" for record in records))
+                self.assertEqual(list(self.paths["output"].iterdir()), [])
+                self.assertEqual(list(self.case_root.glob(".qfli-toolchain-*")), [])
+
+            def compiler_calls(self) -> list[list[str]]:
+                log = self.paths["native"] / ".fixture-role-1.log"
+                return _fixture_invocations(log.read_text(encoding="ascii")) if log.exists() else []
+
+            def test_b1_option_and_response_like_entries_are_single_inert_sources(self) -> None:
+                # Each spelling remains a canonical project filename. Do not
+                # reject @ or '-' names instead of making their operands inert.
+                entries = ("@selected.c", "-Iselected.c", "--help.c",
+                           "nested/@selected.c", "nested/-Dselected.c")
+                (self.paths["project"] / "unselected.c").write_text(
+                    "#error the driver must compile only the selected entry\n", encoding="ascii")
+                for entry in entries:
+                    with self.subTest(entry=entry):
+                        source = self.paths["project"] / entry
+                        source.parent.mkdir(parents=True, exist_ok=True)
+                        source.write_bytes(PROGRAM_FIXTURE.read_bytes())
+                        before = len(self.compiler_calls())
+                        request = self.request(action="run", entry=entry,
+                                               argv=["echo-argv"], options={})
+                        result = self.invoke(request=request)
+                        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+                        records = self.records(result)
+                        calls = self.compiler_calls()[before:]
+                        self.assertEqual(len(calls), 2)
+                        self.assertEqual(calls[0].count("./" + entry), 1)
+                        self.assertNotIn(entry, calls[0])
+                        self.assertEqual([arg for arg in calls[0] if arg.endswith(".c")],
+                                         ["./" + entry])
+                        output = "".join(str(record.get("text", "")) for record in records
+                                         if record["event"] == "stdout")
+                        basename = entry.rsplit("/", 1)[-1]
+                        self.assertIn(f"argv[0]={basename.encode('utf-8').hex()}\n", output)
+                        self.assert_no_artifact_or_workspace(records)
+
+            def test_b1_response_file_cannot_select_a_different_translation_unit(self) -> None:
+                (self.paths["project"] / "@injected.c").write_text(
+                    "-DRESPONSE_OPTION=1 replacement.c\n", encoding="ascii")
+                (self.paths["project"] / "replacement.c").write_text(
+                    "int main(void) { return 0; }\n", encoding="ascii")
+                result = self.invoke(request=self.request(action="run", entry="@injected.c",
+                                                         options={}))
+                records = self.assert_correlated_error(result, "compile_failed")
+                calls = self.compiler_calls()
+                self.assertEqual(len(calls), 1)
+                self.assertIn("./@injected.c", calls[0])
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b1_nonempty_options_remain_correlated_no_launch_errors(self) -> None:
+                for options in ({"flags": ["-include", "replacement.c"]},
+                                {"responseFile": "@injected.c"}, {"sources": ["extra.c"]}):
+                    with self.subTest(options=options):
+                        result = self.invoke(request=self.request(options=options))
+                        self.assert_correlated_error(result, "bad_request")
                         self.assert_no_tool_invocation()
+
+            def test_b2_perpetually_readable_stdout_yields_to_stderr_and_timeout(self) -> None:
+                self.paths["source"].write_text(
+                    '#include <unistd.h>\n'
+                    'int main(void) { write(2, "fair-stderr\\n", 12); '
+                    'write(1, "ready\\n", 6); for (;;) pause(); }\n',
+                    encoding="ascii")
+                started = time.monotonic()
+                result = self.invoke(request=self.request(action="run"),
+                                     fault="hot-timeout", timeout=8.0)
+                records = self.assert_correlated_error(result, "timeout")
+                self.assertEqual(result.returncode, 124)
+                self.assertLess(time.monotonic() - started, 6.0)
+                self.assertTrue(records[-1]["outputTruncated"])
+                stderr = "".join(str(record.get("text", "")) for record in records
+                                 if record["event"] == "stderr")
+                self.assertIn("fair-stderr\n", stderr)
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b2_perpetually_readable_stdout_honors_cancellation(self) -> None:
+                self.paths["source"].write_text(
+                    '#include <unistd.h>\n'
+                    'int main(void) { write(1, "ready\\n", 6); for (;;) pause(); }\n',
+                    encoding="ascii")
+                result = self.invoke(request=self.request(action="run"),
+                                     fault="hot-cancel", timeout=8.0)
+                records = self.assert_correlated_error(result, "cancelled")
+                self.assertEqual(result.returncode, 130)
+                self.assertTrue(records[-1]["outputTruncated"])
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b2_real_continuous_output_cannot_starve_timeout_or_cleanup(self) -> None:
+                self.paths["source"].write_text(
+                    '#include <signal.h>\n#include <string.h>\n#include <unistd.h>\n'
+                    'int main(void) { char b[8192]; memset(b, 120, sizeof b); '
+                    'signal(SIGTERM, SIG_IGN); for (;;) { write(1, b, sizeof b); '
+                    'write(2, b, sizeof b); } }\n', encoding="ascii")
+                started = time.monotonic()
+                result = self.invoke(request=self.request(action="run", timeoutMs=1500),
+                                     timeout=8.0)
+                records = self.assert_correlated_error(result, "timeout")
+                self.assertEqual(result.returncode, 124)
+                self.assertLess(time.monotonic() - started, 6.0)
+                self.assertTrue(records[-1]["outputTruncated"])
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b3_failed_subtree_enumeration_keeps_partial_pids_and_reports_failure(self) -> None:
+                self.paths["source"].write_text(
+                    '#include <signal.h>\n#include <unistd.h>\n'
+                    'int main(void) { signal(SIGTERM, SIG_IGN); '
+                    'for (int i = 0; i < 3; ++i) if (fork() == 0) for (;;) pause(); '
+                    'for (;;) pause(); }\n', encoding="ascii")
+                result = self.invoke(request=self.request(action="run", timeoutMs=1500),
+                                     fault="proc-subtree", timeout=8.0)
+                self.assertEqual(len(self.compiler_calls()), 2)
+                records = self.assert_correlated_error(result, "internal")
+                self.assertEqual(result.returncode, 125)
+                self.assertIn("cleanup", str(records[-1]["text"]))
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b3_transient_enumeration_failure_is_not_hidden_by_successful_cleanup(self) -> None:
+                result = self.invoke(request=self.request(action="run"),
+                                     fault="proc-once", timeout=8.0)
+                self.assertEqual(len(self.compiler_calls()), 2)
+                records = self.assert_correlated_error(result, "internal")
+                self.assertEqual(result.returncode, 125)
+                self.assertIn("cleanup", str(records[-1]["text"]))
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b3_failed_root_enumeration_still_kills_and_reaps_known_child(self) -> None:
+                self.paths["source"].write_text(
+                    '#include <signal.h>\n#include <unistd.h>\n'
+                    'int main(void) { signal(SIGTERM, SIG_IGN); for (;;) pause(); }\n',
+                    encoding="ascii")
+                result = self.invoke(request=self.request(action="run", timeoutMs=1500),
+                                     fault="proc-root", timeout=8.0)
+                self.assertEqual(len(self.compiler_calls()), 2)
+                records = self.assert_correlated_error(result, "internal")
+                self.assertEqual(result.returncode, 125)
+                self.assertIn("cleanup", str(records[-1]["text"]))
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b3_never_ready_waitpid_is_bounded_and_reports_cleanup_failure(self) -> None:
+                self.paths["source"].write_text(
+                    "/* QFLI_FIXTURE_COMPILER_WAIT */\nint main(void) { return 0; }\n",
+                    encoding="ascii")
+                result = self.invoke(request=self.request(timeoutMs=1000),
+                                     fault="wait-never-ready", timeout=6.0)
+                records = self.assert_correlated_error(result, "internal")
+                self.assertEqual(result.returncode, 125)
+                self.assertIn("cleanup", str(records[-1]["text"]))
+                self.assertEqual(len(self.compiler_calls()), 1)
+                self.assert_no_artifact_or_workspace(records)
+
+            def test_b4_prelaunch_fences_block_compile_link_and_run(self) -> None:
+                for boundary, expected_calls in (("snapshot", 0),
+                                                 ("before-compile-fork", 0),
+                                                 ("before-link-fork", 1),
+                                                 ("before-run-fork", 2)):
+                    for condition, code, exit_code in (("cancel", "cancelled", 130),
+                                                       ("timeout", "timeout", 124)):
+                        with self.subTest(boundary=boundary, condition=condition):
+                            before = len(self.compiler_calls())
+                            result = self.invoke(request=self.request(action="run"),
+                                                 fault=f"{boundary}-{condition}")
+                            records = self.assert_correlated_error(result, code)
+                            self.assertEqual(result.returncode, exit_code)
+                            self.assertEqual(len(self.compiler_calls()) - before, expected_calls)
+                            self.assertFalse(any("program-pid=" in str(record.get("text", ""))
+                                                 for record in records))
+                            self.assert_no_artifact_or_workspace(records)
+
+            def test_b4_verification_publication_and_terminal_fences_remove_artifacts(self) -> None:
+                cases = (("verified", "compile"), ("verified", "run"),
+                         ("prepublish", "compile"), ("published", "compile"),
+                         ("finished", "compile"), ("finished", "run"))
+                for boundary, action in cases:
+                    for condition, code, exit_code in (("cancel", "cancelled", 130),
+                                                       ("timeout", "timeout", 124)):
+                        with self.subTest(boundary=boundary, action=action, condition=condition):
+                            result = self.invoke(request=self.request(action=action),
+                                                 fault=f"{boundary}-{condition}")
+                            records = self.assert_correlated_error(result, code)
+                            self.assertEqual(result.returncode, exit_code)
+                            if boundary == "verified":
+                                self.assertFalse(any("program-pid=" in str(record.get("text", ""))
+                                                     for record in records))
+                            self.assert_no_artifact_or_workspace(records)
 
             def test_output_bound_drains_the_child_and_preserves_the_terminal(self) -> None:
                 request = self.request(action="run", argv=["large-output"])

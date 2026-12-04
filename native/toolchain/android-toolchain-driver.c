@@ -27,6 +27,7 @@
 extern char **environ;
 
 #define DRIVER_READ_BYTES 8192u
+#define DRIVER_DRAIN_READS 4u
 #define DRIVER_POLL_MS 100
 #define DRIVER_TERM_GRACE_MS 250
 #define DRIVER_KILL_GRACE_MS 1000
@@ -96,6 +97,7 @@ typedef enum {
     QFLI_CHILD_CANCELLED,
     QFLI_CHILD_ORPHANED,
     QFLI_CHILD_TRANSPORT_FAILED,
+    QFLI_CHILD_CLEANUP_FAILED,
     QFLI_CHILD_SETUP_FAILED
 } qfli_child_result_kind;
 
@@ -173,14 +175,10 @@ static bool make_deadline(int64_t milliseconds, struct timespec *deadline) {
     return true;
 }
 
-static bool sleep_milliseconds(int milliseconds) {
-    struct timespec delay = {milliseconds / 1000,
-                             (long)(milliseconds % 1000) * 1000000L};
-    while (nanosleep(&delay, &delay) != 0) {
-        if (errno != EINTR) return false;
-        if (g_cancel_requested) return true;
-    }
-    return true;
+static qfli_child_result_kind operation_fence(const struct timespec *deadline) {
+    if (g_cancel_requested) return QFLI_CHILD_CANCELLED;
+    if (milliseconds_until(deadline) == 0) return QFLI_CHILD_TIMED_OUT;
+    return QFLI_CHILD_EXITED;
 }
 
 static bool install_signal_handlers(void) {
@@ -639,42 +637,52 @@ static bool gather_descendants(pid_t parent, pid_t *processes,
     if (depth >= DRIVER_TREE_DEPTH) return false;
     pid_t direct[DRIVER_MAX_CHILDREN];
     size_t direct_count = 0;
-    if (!children_of(parent, direct, DRIVER_MAX_CHILDREN, &direct_count)) return false;
+    bool complete = children_of(parent, direct, DRIVER_MAX_CHILDREN, &direct_count);
     for (size_t i = 0; i < direct_count; ++i) {
-        if (*count >= capacity ||
-            !gather_descendants(direct[i], processes, capacity, count, depth + 1u)) return false;
+        if (*count >= capacity) return false;
+        /* Retain every discovered PID even if its subtree cannot be read. */
         processes[(*count)++] = direct[i];
+        if (!gather_descendants(direct[i], processes, capacity, count, depth + 1u))
+            complete = false;
     }
-    return true;
+    return complete;
 }
 
 static bool signal_descendants(int signal_number) {
     pid_t processes[DRIVER_MAX_CHILDREN];
     size_t count = 0;
-    if (!gather_descendants(getpid(), processes, DRIVER_MAX_CHILDREN,
-                            &count, 0)) return false;
-    for (size_t i = 0; i < count; ++i) {
-        if (kill(processes[i], signal_number) != 0 && errno != ESRCH) return false;
+    bool complete = gather_descendants(getpid(), processes, DRIVER_MAX_CHILDREN,
+                                       &count, 0);
+    /* Descendants precede their ancestors when signalling. A failed branch
+     * must not suppress signals to the known leader or to other branches. */
+    while (count != 0) {
+        if (kill(processes[--count], signal_number) != 0 && errno != ESRCH)
+            complete = false;
     }
-    return true;
+    return complete;
 }
 
-static bool has_descendants(void) {
+static bool has_descendants(bool *complete) {
     pid_t processes[DRIVER_MAX_CHILDREN];
     size_t count = 0;
-    if (!gather_descendants(getpid(), processes, DRIVER_MAX_CHILDREN,
-                            &count, 0)) return true;
-    return count != 0;
+    *complete = gather_descendants(getpid(), processes, DRIVER_MAX_CHILDREN,
+                                   &count, 0);
+    return !*complete || count != 0;
 }
 
-static void reap_adopted_children(void) {
-    for (;;) {
-        int status = 0;
-        const pid_t result = waitpid(-1, &status, WNOHANG);
-        if (result > 0) continue;
-        if (result < 0 && errno == EINTR) continue;
-        break;
+static bool reap_cleanup_children(pid_t main_child, bool *main_reaped) {
+    for (size_t attempt = 0; attempt < DRIVER_MAX_CHILDREN; ++attempt) {
+        const pid_t result = waitpid(-1, NULL, WNOHANG);
+        if (result > 0) {
+            if (result == main_child) *main_reaped = true;
+            continue;
+        }
+        if (result == 0) return true;
+        if (errno == EINTR) continue;
+        if (errno == ECHILD) { *main_reaped = true; return true; }
+        return false;
     }
+    return false;
 }
 
 static bool read_bounded_fd(int fd, const struct timespec *deadline,
@@ -784,7 +792,8 @@ static void child_write_setup(int fd, unsigned char result) {
 static void child_run_program(const qfli_driver_toolchain *toolchain,
                               const char *program_path, bool cpp,
                               char *const *program_argv, size_t program_argc,
-                              const char *work_path, int setup_fd) {
+                              const char *work_path, int setup_fd,
+                              const struct timespec *deadline) {
     static char path_environment[] = "PATH=/system/bin:/system/xbin";
     char library_environment[QFLI_DRIVER_PATH_CAPACITY + 32u];
     char temporary_environment[QFLI_DRIVER_PATH_CAPACITY + 16u];
@@ -808,6 +817,9 @@ static void child_run_program(const qfli_driver_toolchain *toolchain,
             _exit(125);
         }
     }
+    qfli_child_result_kind fence = operation_fence(deadline);
+    if (fence != QFLI_CHILD_EXITED)
+        _exit(fence == QFLI_CHILD_CANCELLED ? 130 : 124);
     void *library = dlopen(program_path, RTLD_NOW | RTLD_LOCAL);
     if (library == NULL) {
         (void)fprintf(stderr, "QFLI toolchain: cannot load compiled program\n");
@@ -821,6 +833,9 @@ static void child_run_program(const qfli_driver_toolchain *toolchain,
         child_write_setup(setup_fd, 1u);
         _exit(125);
     }
+    fence = operation_fence(deadline);
+    if (fence != QFLI_CHILD_EXITED)
+        _exit(fence == QFLI_CHILD_CANCELLED ? 130 : 124);
     child_write_setup(setup_fd, 0u);
     const int result = entry((int)program_argc, (char **)program_argv);
     (void)fflush(NULL);
@@ -845,16 +860,20 @@ static bool read_setup_status(int *fd, bool *failed, bool *closed) {
 }
 
 static bool drain_output_fd(int *fd, const char *event,
-                            qfli_driver_capture *capture, bool *closed) {
+                            qfli_driver_capture *capture,
+                            const struct timespec *deadline, bool honor_cancel) {
     unsigned char bytes[DRIVER_READ_BYTES];
-    for (;;) {
+    /* A hot pipe (including discarded output after truncation) must yield to
+     * the other stream, stdin, waitpid and the cancellation/deadline fence. */
+    for (size_t turn = 0; turn < DRIVER_DRAIN_READS; ++turn) {
+        if ((honor_cancel && g_cancel_requested) ||
+            milliseconds_until(deadline) == 0) return true;
         const ssize_t amount = read(*fd, bytes, sizeof(bytes));
         if (amount < 0 && errno == EINTR) continue;
         if (amount < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
         if (amount < 0) return false;
         if (amount == 0) {
             close_if_open(fd);
-            *closed = true;
             const qfli_toolchain_request_status status =
                 capture_finish_stream(capture, event);
             return status == QFLI_TOOLCHAIN_REQUEST_OK;
@@ -864,60 +883,70 @@ static bool drain_output_fd(int *fd, const char *event,
         if (status != QFLI_TOOLCHAIN_REQUEST_OK &&
             status != QFLI_TOOLCHAIN_REQUEST_LIMIT_EXCEEDED) return false;
     }
+    return true;
 }
 
 static bool poll_output_once(int *stdout_fd, int *stderr_fd,
-                             qfli_driver_capture *capture, int wait_ms) {
+                             qfli_driver_capture *capture, int wait_ms,
+                             const struct timespec *deadline) {
     struct pollfd descriptors[2];
     nfds_t count = 0;
     if (*stdout_fd >= 0) descriptors[count++] = (struct pollfd){*stdout_fd, POLLIN | POLLHUP, 0};
     if (*stderr_fd >= 0) descriptors[count++] = (struct pollfd){*stderr_fd, POLLIN | POLLHUP, 0};
     const int result = poll(descriptors, count, wait_ms);
     if (result < 0 && errno != EINTR) return false;
+    bool ok = true;
     if (*stdout_fd >= 0 && !drain_output_fd(stdout_fd, "stdout", capture,
-                                             &(bool){false})) return false;
+                                           deadline, false)) ok = false;
     if (*stderr_fd >= 0 && !drain_output_fd(stderr_fd, "stderr", capture,
-                                             &(bool){false})) return false;
+                                           deadline, false)) ok = false;
+    if (!ok) return false;
     return true;
 }
 
-static bool wait_for_children_cleanup(pid_t main_child, int *stdout_fd,
-                                      int *stderr_fd,
-                                      qfli_driver_capture *capture,
-                                      int milliseconds, bool force_kill) {
-    if (!signal_descendants(SIGTERM)) return false;
-    if (force_kill) {
-        (void)kill(main_child, SIGTERM);
-        (void)sleep_milliseconds(milliseconds);
-        (void)signal_descendants(SIGKILL);
-        (void)kill(main_child, SIGKILL);
-    } else {
-        const int slices = milliseconds / DRIVER_POLL_MS + 1;
-        for (int i = 0; i < slices && has_descendants(); ++i) {
-            if (!poll_output_once(stdout_fd, stderr_fd, capture, DRIVER_POLL_MS)) return false;
-            reap_adopted_children();
+static bool wait_for_children_cleanup(pid_t main_child, bool main_reaped,
+                                      int *stdout_fd, int *stderr_fd,
+                                      qfli_driver_capture *capture) {
+    bool ok = true;
+    for (int phase = 0; phase < 2; ++phase) {
+        const int signal_number = phase == 0 ? SIGTERM : SIGKILL;
+        const int grace = phase == 0 ? DRIVER_TERM_GRACE_MS : DRIVER_KILL_GRACE_MS;
+        struct timespec deadline;
+        const bool clock_ok = make_deadline(grace, &deadline);
+        if (!clock_ok) ok = false;
+        for (;;) {
+            /* The known direct child is independent of procfs enumeration.
+             * Never block waiting for it, even if enumeration or capture fails. */
+            if (!main_reaped && kill(main_child, signal_number) != 0 && errno != ESRCH)
+                ok = false;
+            if (!signal_descendants(signal_number)) ok = false;
+            if (!reap_cleanup_children(main_child, &main_reaped)) ok = false;
+            pid_t processes[DRIVER_MAX_CHILDREN];
+            size_t count = 0;
+            const bool complete = gather_descendants(
+                getpid(), processes, DRIVER_MAX_CHILDREN, &count, 0);
+            if (!complete) ok = false;
+            if (main_reaped && complete && count == 0 &&
+                *stdout_fd < 0 && *stderr_fd < 0) return ok;
+            const int64_t remaining = clock_ok ? milliseconds_until(&deadline) : 0;
+            if (remaining == 0) break;
+            const int wait = remaining < DRIVER_POLL_MS ? (int)remaining : DRIVER_POLL_MS;
+            if (!poll_output_once(stdout_fd, stderr_fd, capture, wait, &deadline))
+                ok = false;
         }
-        if (has_descendants()) {
-            (void)signal_descendants(SIGKILL);
-            (void)kill(main_child, SIGKILL);
-        }
     }
-    const struct timespec deadline = (struct timespec){0};
-    (void)deadline;
-    int status = 0;
-    while (waitpid(main_child, &status, WNOHANG) == 0) {
-        (void)poll_output_once(stdout_fd, stderr_fd, capture, 20);
+    if (!reap_cleanup_children(main_child, &main_reaped)) ok = false;
+    bool complete = false;
+    if (has_descendants(&complete) || !main_reaped) ok = false;
+    if (*stdout_fd >= 0) {
+        close_if_open(stdout_fd);
+        if (capture_finish_stream(capture, "stdout") != QFLI_TOOLCHAIN_REQUEST_OK) ok = false;
     }
-    for (int i = 0; i < DRIVER_KILL_GRACE_MS / DRIVER_POLL_MS; ++i) {
-        if (!has_descendants()) break;
-        (void)signal_descendants(SIGKILL);
-        (void)poll_output_once(stdout_fd, stderr_fd, capture, DRIVER_POLL_MS);
-        reap_adopted_children();
+    if (*stderr_fd >= 0) {
+        close_if_open(stderr_fd);
+        if (capture_finish_stream(capture, "stderr") != QFLI_TOOLCHAIN_REQUEST_OK) ok = false;
     }
-    for (int i = 0; i < 10 && (*stdout_fd >= 0 || *stderr_fd >= 0); ++i) {
-        (void)poll_output_once(stdout_fd, stderr_fd, capture, DRIVER_POLL_MS);
-    }
-    return !has_descendants();
+    return ok;
 }
 
 static qfli_child_result capture_child(
@@ -927,6 +956,12 @@ static qfli_child_result capture_child(
     const unsigned char *input, size_t input_length,
     const struct timespec *deadline, qfli_driver_capture *capture) {
     qfli_child_result result = {QFLI_CHILD_SETUP_FAILED, 125, false, 0};
+    result.kind = operation_fence(deadline);
+    if (result.kind != QFLI_CHILD_EXITED) {
+        result.exit_code = result.kind == QFLI_CHILD_CANCELLED ? 130 : 124;
+        return result;
+    }
+    result.kind = QFLI_CHILD_SETUP_FAILED;
     int output_pipe[2], error_pipe[2], input_pipe[2], setup_pipe[2];
     if (!make_pipe(output_pipe)) return result;
     if (!make_pipe(error_pipe)) { close(output_pipe[0]); close(output_pipe[1]); return result; }
@@ -944,6 +979,16 @@ static qfli_child_result capture_child(
     }
     const pid_t expected_parent = getpid();
     const pid_t parent_group = getpgrp();
+    result.kind = operation_fence(deadline);
+    if (result.kind != QFLI_CHILD_EXITED) {
+        close(output_pipe[0]); close(output_pipe[1]);
+        close(error_pipe[0]); close(error_pipe[1]);
+        close_if_open(&input_pipe[0]); close_if_open(&input_pipe[1]);
+        close(setup_pipe[0]); close(setup_pipe[1]);
+        result.exit_code = result.kind == QFLI_CHILD_CANCELLED ? 130 : 124;
+        return result;
+    }
+    result.kind = QFLI_CHILD_SETUP_FAILED;
     const pid_t child = fork();
     if (child < 0) {
         close(output_pipe[0]); close(output_pipe[1]);
@@ -968,6 +1013,9 @@ static qfli_child_result capture_child(
             child_write_setup(setup_pipe[1], 1u);
             _exit(125);
         }
+        const qfli_child_result_kind fence = operation_fence(deadline);
+        if (fence != QFLI_CHILD_EXITED)
+            _exit(fence == QFLI_CHILD_CANCELLED ? 130 : 124);
         close(output_pipe[1]);
         close(error_pipe[1]);
         if (input_fd != STDIN_FILENO) close(input_fd);
@@ -978,7 +1026,7 @@ static qfli_child_result capture_child(
                 _exit(125);
             }
             child_run_program(toolchain, program_path, cpp, arguments,
-                              argument_count, work_path, setup_pipe[1]);
+                              argument_count, work_path, setup_pipe[1], deadline);
         }
         if (getpgrp() != parent_group) {
             child_write_setup(setup_pipe[1], 1u);
@@ -996,6 +1044,9 @@ static qfli_child_result capture_child(
         char path_environment[] = "PATH=/system/bin:/system/xbin";
         char *environment[] = {library_environment, temporary_environment,
                                path_environment, NULL};
+        const qfli_child_result_kind launch_fence = operation_fence(deadline);
+        if (launch_fence != QFLI_CHILD_EXITED)
+            _exit(launch_fence == QFLI_CHILD_CANCELLED ? 130 : 124);
         execve(toolchain->compiler, arguments, environment);
         (void)fprintf(stderr, "QFLI toolchain: cannot start compiler\n");
         child_write_setup(setup_pipe[1], 1u);
@@ -1010,26 +1061,24 @@ static qfli_child_result capture_child(
     int setup_fd = setup_pipe[0];
     if (!set_nonblocking(output_fd) || !set_nonblocking(error_fd) ||
         (input_fd >= 0 && !set_nonblocking(input_fd)) || !set_nonblocking(setup_fd)) {
-        result.kind = QFLI_CHILD_SETUP_FAILED;
-        (void)kill(child, SIGKILL);
-        (void)signal_descendants(SIGKILL);
-        (void)waitpid(child, NULL, 0);
         close_if_open(&output_fd); close_if_open(&error_fd);
         close_if_open(&input_fd); close_if_open(&setup_fd);
+        result.kind = wait_for_children_cleanup(child, false, &output_fd,
+                                                &error_fd, capture)
+            ? QFLI_CHILD_SETUP_FAILED : QFLI_CHILD_CLEANUP_FAILED;
         return result;
     }
     if (run_program && input_length == 0) close_if_open(&input_fd);
     if (getpgid(child) != parent_group) {
-        result.kind = QFLI_CHILD_SETUP_FAILED;
-        (void)kill(child, SIGKILL);
-        (void)waitpid(child, NULL, 0);
-        close_if_open(&output_fd); close_if_open(&error_fd);
         close_if_open(&input_fd); close_if_open(&setup_fd);
+        result.kind = wait_for_children_cleanup(child, false, &output_fd,
+                                                &error_fd, capture)
+            ? QFLI_CHILD_SETUP_FAILED : QFLI_CHILD_CLEANUP_FAILED;
+        close_if_open(&output_fd); close_if_open(&error_fd);
         return result;
     }
     size_t input_offset = 0;
     bool setup_failed = false, setup_closed = false, child_finished = false;
-    bool stdout_closed = false, stderr_closed = false;
     int wait_status = 0;
     qfli_child_result_kind forced_kind = QFLI_CHILD_EXITED;
     while (!child_finished || output_fd >= 0 || error_fd >= 0 || input_fd >= 0 || setup_fd >= 0) {
@@ -1043,8 +1092,9 @@ static qfli_child_result capture_child(
                 break;
             }
         }
-        if (child_finished && has_descendants()) {
-            forced_kind = QFLI_CHILD_ORPHANED;
+        bool tree_complete = false;
+        if (child_finished && has_descendants(&tree_complete)) {
+            forced_kind = tree_complete ? QFLI_CHILD_ORPHANED : QFLI_CHILD_CLEANUP_FAILED;
             break;
         }
         struct pollfd descriptors[4];
@@ -1057,14 +1107,18 @@ static qfli_child_result capture_child(
         if (wait_ms > DRIVER_POLL_MS) wait_ms = DRIVER_POLL_MS;
         const int polled = poll(descriptors, count, wait_ms);
         if (polled < 0 && errno != EINTR) { forced_kind = QFLI_CHILD_SETUP_FAILED; break; }
-        if (output_fd >= 0 && !drain_output_fd(&output_fd, "stdout", capture, &stdout_closed)) {
+        forced_kind = operation_fence(deadline);
+        if (forced_kind != QFLI_CHILD_EXITED) break;
+        if (output_fd >= 0 && !drain_output_fd(&output_fd, "stdout", capture, deadline, true)) {
             forced_kind = QFLI_CHILD_TRANSPORT_FAILED; break;
         }
-        if (error_fd >= 0 && !drain_output_fd(&error_fd, "stderr", capture, &stderr_closed)) {
+        if (error_fd >= 0 && !drain_output_fd(&error_fd, "stderr", capture, deadline, true)) {
             forced_kind = QFLI_CHILD_TRANSPORT_FAILED; break;
         }
+        forced_kind = operation_fence(deadline);
+        if (forced_kind != QFLI_CHILD_EXITED) break;
         if (input_fd >= 0) {
-            while (input_offset < input_length) {
+            for (size_t turn = 0; turn < DRIVER_DRAIN_READS && input_offset < input_length; ++turn) {
                 const ssize_t amount = write(input_fd, input + input_offset,
                                              input_length - input_offset);
                 if (amount < 0 && errno == EINTR) continue;
@@ -1086,46 +1140,20 @@ static qfli_child_result capture_child(
         }
     }
     close_if_open(&input_fd);
-    if (forced_kind != QFLI_CHILD_EXITED) {
-        const bool forced_signal = wait_for_children_cleanup(
-            child, &output_fd, &error_fd, capture,
-            forced_kind == QFLI_CHILD_ORPHANED ? DRIVER_TERM_GRACE_MS :
-                                                DRIVER_TERM_GRACE_MS,
-            true);
-        if (!child_finished) {
-            while (waitpid(child, &wait_status, 0) < 0 && errno == EINTR) { }
-        }
-        (void)forced_signal;
-        reap_adopted_children();
-        result.kind = forced_kind;
-        result.exit_code = forced_kind == QFLI_CHILD_TIMED_OUT ? 124 :
-            (forced_kind == QFLI_CHILD_CANCELLED ? 130 : 125);
-        close_if_open(&output_fd); close_if_open(&error_fd); close_if_open(&setup_fd);
-        return result;
-    }
     close_if_open(&setup_fd);
-    if (!child_finished) {
-        while (waitpid(child, &wait_status, 0) < 0 && errno == EINTR) { }
-    }
-    if (has_descendants()) {
-        (void)wait_for_children_cleanup(child, &output_fd, &error_fd, capture,
-                                        DRIVER_TERM_GRACE_MS, true);
-        reap_adopted_children();
-        result.kind = QFLI_CHILD_ORPHANED;
-        result.exit_code = 125;
+    if (forced_kind == QFLI_CHILD_EXITED) forced_kind = operation_fence(deadline);
+    bool tree_complete = false;
+    if (forced_kind == QFLI_CHILD_EXITED && has_descendants(&tree_complete))
+        forced_kind = tree_complete ? QFLI_CHILD_ORPHANED : QFLI_CHILD_CLEANUP_FAILED;
+    if (forced_kind != QFLI_CHILD_EXITED) {
+        const bool cleaned = wait_for_children_cleanup(
+            child, child_finished, &output_fd, &error_fd, capture);
+        result.kind = cleaned ? forced_kind : QFLI_CHILD_CLEANUP_FAILED;
+        result.exit_code = result.kind == QFLI_CHILD_TIMED_OUT ? 124 :
+            (result.kind == QFLI_CHILD_CANCELLED ? 130 : 125);
         close_if_open(&output_fd); close_if_open(&error_fd);
         return result;
     }
-    if (output_fd >= 0) {
-        for (int i = 0; i < DRIVER_KILL_GRACE_MS / DRIVER_POLL_MS && output_fd >= 0; ++i)
-            (void)poll_output_once(&output_fd, &error_fd, capture, DRIVER_POLL_MS);
-    }
-    if (error_fd >= 0) {
-        for (int i = 0; i < DRIVER_KILL_GRACE_MS / DRIVER_POLL_MS && error_fd >= 0; ++i)
-            (void)poll_output_once(&output_fd, &error_fd, capture, DRIVER_POLL_MS);
-    }
-    if (output_fd >= 0) { close_if_open(&output_fd); (void)capture_finish_stream(capture, "stdout"); }
-    if (error_fd >= 0) { close_if_open(&error_fd); (void)capture_finish_stream(capture, "stderr"); }
     result.exit_code = process_exit_code(wait_status);
     result.signaled = WIFSIGNALED(wait_status);
     result.signal_number = result.signaled ? WTERMSIG(wait_status) : 0;
@@ -1334,11 +1362,13 @@ static bool verify_program_file(int root_fd, const char *name, const char *abi,
 
 static bool publish_program(qfli_driver_workspace *workspace, const char *abi,
                             qfli_toolchain_artifact *artifact,
-                            char artifact_sha256[65]) {
+                            char artifact_sha256[65],
+                            const struct timespec *deadline) {
     char sha256[65];
     uint64_t size = 0;
     if (!verify_program_file(workspace->work_fd, DRIVER_PENDING_NAME, abi,
-                             sha256, &size)) return false;
+                             sha256, &size) ||
+        operation_fence(deadline) != QFLI_CHILD_EXITED) return false;
     if (linkat(workspace->work_fd, DRIVER_PENDING_NAME,
                workspace->output_fd, DRIVER_FINAL_NAME, 0) != 0) return false;
     if (unlinkat(workspace->work_fd, DRIVER_PENDING_NAME, 0) != 0) {
@@ -1349,7 +1379,8 @@ static bool publish_program(qfli_driver_workspace *workspace, const char *abi,
     uint64_t published_size = 0;
     if (!verify_program_file(workspace->output_fd, DRIVER_FINAL_NAME, abi,
                              published_hash, &published_size) ||
-        published_size != size || strcmp(published_hash, sha256) != 0) {
+        published_size != size || strcmp(published_hash, sha256) != 0 ||
+        operation_fence(deadline) != QFLI_CHILD_EXITED) {
         (void)unlinkat(workspace->output_fd, DRIVER_FINAL_NAME, 0);
         return false;
     }
@@ -1419,6 +1450,9 @@ static qfli_driver_failure child_failure(qfli_child_result result,
         case QFLI_CHILD_TRANSPORT_FAILED:
             return (qfli_driver_failure){"internal",
                 "The driver could not capture child output.", 125};
+        case QFLI_CHILD_CLEANUP_FAILED:
+            return (qfli_driver_failure){"internal",
+                "The child process cleanup could not be completed.", 125};
         case QFLI_CHILD_SETUP_FAILED:
             return compiling
                 ? (qfli_driver_failure){"internal",
@@ -1430,6 +1464,14 @@ static qfli_driver_failure child_failure(qfli_child_result result,
             return (qfli_driver_failure){"internal",
                                          "The child process failed.", 125};
     }
+}
+
+static bool check_operation(const struct timespec *deadline,
+                            qfli_driver_failure *failure) {
+    const qfli_child_result_kind fence = operation_fence(deadline);
+    if (fence == QFLI_CHILD_EXITED) return true;
+    *failure = child_failure((qfli_child_result){.kind = fence}, false);
+    return false;
 }
 
 static bool append_argument(char **arguments, size_t capacity, size_t *count,
@@ -1447,7 +1489,7 @@ static bool build_compiler_arguments(const qfli_toolchain_request *request,
                                      char *program_path, size_t program_capacity,
                                      char **arguments, size_t argument_capacity,
                                      size_t *argument_count,
-                                     char storage[4][QFLI_DRIVER_PATH_CAPACITY]) {
+                                     char storage[5][QFLI_DRIVER_PATH_CAPACITY]) {
     const bool cpp = strcmp(request->language, "cpp") == 0;
     if (!qfli_driver_join(object_path, object_capacity, workspace->work_path,
                           DRIVER_OBJECT_NAME) ||
@@ -1515,8 +1557,14 @@ static bool build_compiler_arguments(const qfli_toolchain_request *request,
              !append_argument(arguments, argument_capacity, &count, storage[3]))) {
             return false;
         }
+        /* Clang expands @response files before option parsing, including after
+         * --. Prefix the canonical relative filename instead of passing caller
+         * bytes as an option/response-file token. Keep the source path unchanged
+         * in the request and snapshot, with exactly one selected input. */
+        if (!qfli_driver_join(storage[4], QFLI_DRIVER_PATH_CAPACITY,
+                              ".", request->entry)) return false;
         if (!append_argument(arguments, argument_capacity, &count, "-c") ||
-            !append_argument(arguments, argument_capacity, &count, request->entry) ||
+            !append_argument(arguments, argument_capacity, &count, storage[4]) ||
             !append_argument(arguments, argument_capacity, &count, "-o") ||
             !append_argument(arguments, argument_capacity, &count, object_path)) {
             return false;
@@ -1584,6 +1632,8 @@ int main(int argc, char **argv) {
     bool artifact_published = false;
     bool completed = false;
     int final_exit_code = 125;
+    struct timespec deadline = {0};
+    bool deadline_started = false;
 
     const qfli_toolchain_request_semantics semantics =
         qfli_toolchain_request_validate(&document, &request_error);
@@ -1623,12 +1673,12 @@ int main(int argc, char **argv) {
                                         "The driver could not supervise child processes.", 125};
         goto finish;
     }
-    struct timespec deadline;
     if (!make_deadline(request->timeout_ms, &deadline)) {
         failure = (qfli_driver_failure){"internal",
                                         "The driver could not start its deadline.", 125};
         goto finish;
     }
+    deadline_started = true;
     if (!read_bounded_fd(STDIN_FILENO, &deadline, true, &input, true)) {
         failure = input_failure(&input, &deadline);
         goto finish;
@@ -1674,15 +1724,11 @@ int main(int argc, char **argv) {
             goto finish;
         }
     }
-    if (g_cancel_requested) {
-        failure = (qfli_driver_failure){"cancelled",
-                                        "The operation was cancelled.", 130};
-        goto finish;
-    }
+    if (!check_operation(&deadline, &failure)) goto finish;
 
     char object_path[QFLI_DRIVER_PATH_CAPACITY];
     char program_path[QFLI_DRIVER_PATH_CAPACITY];
-    char compiler_storage[4][QFLI_DRIVER_PATH_CAPACITY];
+    char compiler_storage[5][QFLI_DRIVER_PATH_CAPACITY];
     char *compiler_arguments[32];
     size_t compiler_argument_count = 0;
     if (!build_compiler_arguments(request, &toolchain, &workspace, false,
@@ -1736,8 +1782,11 @@ int main(int argc, char **argv) {
     }
     char verified_hash[65];
     uint64_t verified_size = 0;
-    if (!verify_program_file(workspace.work_fd, DRIVER_PENDING_NAME,
-                             request->abi, verified_hash, &verified_size)) {
+    const bool program_verified = verify_program_file(
+        workspace.work_fd, DRIVER_PENDING_NAME, request->abi,
+        verified_hash, &verified_size);
+    if (!check_operation(&deadline, &failure)) goto finish;
+    if (!program_verified) {
         failure = (qfli_driver_failure){"compile_failed",
                                         "The linked program failed verification.", 125};
         goto finish;
@@ -1745,7 +1794,8 @@ int main(int argc, char **argv) {
 
     if (strcmp(request->action, "compile") == 0) {
         if (!publish_program(&workspace, request->abi, &artifact,
-                             artifact_sha256)) {
+                             artifact_sha256, &deadline)) {
+            if (!check_operation(&deadline, &failure)) goto finish;
             failure = errno == ENOSPC || errno == EDQUOT
                 ? (qfli_driver_failure){"insufficient_space",
                     "The compiled artifact could not be published.", 125}
@@ -1791,6 +1841,10 @@ finish:
         failure = (qfli_driver_failure){"internal",
                                         "The private workspace could not be removed.", 125};
         completed = false;
+    }
+    if (completed && deadline_started && !check_operation(&deadline, &failure)) {
+        completed = false;
+        artifact_ready = false;
     }
     if (failure.code != NULL) {
         if (artifact_published && workspace.output_fd >= 0)
