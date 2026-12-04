@@ -24,6 +24,7 @@ on:
           - ohos
           - ios
           - ohos-resources
+          - portable-host
   # Application installers covers these same paths and owns PR compilation
   # through workflow_call. Keep this direct run lightweight to avoid duplicates.
   pull_request:
@@ -86,6 +87,167 @@ jobs:
     steps:
       - id: value
         run: echo "run_id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  portable-host:
+    name: Portable host NAPI lifecycle regression
+    # The caller owns expensive PR checks. A direct Native PR run checks YAML.
+    if: >-
+      (github.event_name != 'pull_request' || github.workflow != 'Native artifacts') &&
+      (inputs.target == 'all' || inputs.target == 'ohos' || inputs.target == 'portable-host')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    env:
+      QFLI_HOST_ROOT: ${{ runner.temp }}/qfli-portable-host
+      QFLI_HOST_DEPS: ${{ runner.temp }}/qfli-portable-host/deps
+      QFLI_HOST_EVIDENCE: ${{ runner.temp }}/qfli-portable-host/evidence
+      QFLI_COMPILER_BUILD: ${{ runner.temp }}/qfli-portable-host/compiler
+      QFLI_RUNTIME_BUILD: ${{ runner.temp }}/qfli-portable-host/runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record cold host identity and resources
+        run: |
+          set -euo pipefail
+          mkdir -p "$QFLI_HOST_EVIDENCE" "$QFLI_HOST_DEPS"
+          {
+            printf 'checkout=%s\ngithub_sha=%s\nrun_id=%s\nrun_attempt=%s\n' \
+              "$(git rev-parse HEAD)" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            uname -a
+            id
+            df -h "$RUNNER_TEMP"
+            free -h
+          } | tee "$QFLI_HOST_EVIDENCE/cold-host.txt"
+          cp native/toolchain/portable-dependencies.json "$QFLI_HOST_EVIDENCE/"
+      - name: Install matched Linux compiler and Node prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update 2>&1 | tee "$QFLI_HOST_EVIDENCE/apt-update.log"
+          sudo apt-get install --no-install-recommends -y \
+            build-essential python3 clang-18 lld-18 llvm-18 make cmake git curl \
+            ca-certificates nodejs libnode-dev 2>&1 | tee "$QFLI_HOST_EVIDENCE/apt-install.log"
+          {
+            /usr/bin/node --version
+            /usr/bin/python3 --version
+            /usr/bin/clang++-18 --version
+            /usr/bin/ld.lld-18 --version
+            cmake --version
+            pwsh --version
+            dpkg-query -W build-essential python3 clang-18 lld-18 llvm-18 make cmake nodejs libnode-dev
+            /usr/bin/python3 -c 'import sys; assert sys.version_info >= (3, 12), "Python 3.12 or newer is required"'
+            test -f /usr/include/node/node_api.h
+            df -h "$RUNNER_TEMP"
+            free -h
+          } 2>&1 | tee "$QFLI_HOST_EVIDENCE/tool-versions.txt"
+      - name: Download verified portable dependency archives
+        run: |
+          set -euo pipefail
+          pwsh -NoLogo -NoProfile -File native/toolchain/prepare-portable-wasm.ps1 \
+            -DownloadDirectory "$QFLI_HOST_DEPS" -IncludeCompiler -ArchivesOnly \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/dependencies.log"
+      - name: Extract only host sources and WASI resource inputs
+        run: |
+          set -euo pipefail
+          value() {
+            /usr/bin/python3 -c 'import json,sys; print(json.load(open("native/toolchain/portable-dependencies.json"))[sys.argv[1]][sys.argv[2]])' "$1" "$2"
+          }
+          llvm_dir="$(value llvm22 directory)"
+          tar -xf "$QFLI_HOST_DEPS/$(value llvm22 archive)" -C "$QFLI_HOST_DEPS" \
+            --exclude='*/test/*' --exclude='*/tests/*' --exclude='*/unittests/*' --exclude='*/utils/gn/*' \
+            "$llvm_dir/llvm" "$llvm_dir/clang" "$llvm_dir/lld" "$llvm_dir/cmake" \
+            "$llvm_dir/third-party" "$llvm_dir/runtimes" "$llvm_dir/LICENSE.TXT"
+          for dep in wasmedge fmt spdlog; do
+            tar -xf "$QFLI_HOST_DEPS/$(value "$dep" archive)" -C "$QFLI_HOST_DEPS"
+          done
+          sdk_dir="$(value wasiSdk directory)"
+          tar -xf "$QFLI_HOST_DEPS/$(value wasiSdk archive)" -C "$QFLI_HOST_DEPS" \
+            --exclude='*/noeh/*' --exclude='*/llvm-lto/*' \
+            "$sdk_dir/share/wasi-sysroot" "$sdk_dir/lib/clang/22"
+          echo "WASI_SDK=$QFLI_HOST_DEPS/$sdk_dir" >> "$GITHUB_ENV"
+          {
+            df -h "$RUNNER_TEMP"
+            free -h
+            du -sh "$QFLI_HOST_DEPS"
+          } | tee "$QFLI_HOST_EVIDENCE/after-extraction.txt"
+      - name: Build native Linux PIC compiler and interpreter libraries
+        run: |
+          set -euo pipefail
+          value() {
+            /usr/bin/python3 -c 'import json,sys; print(json.load(open("native/toolchain/portable-dependencies.json"))[sys.argv[1]][sys.argv[2]])' "$1" "$2"
+          }
+          common=(-G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+            -DCMAKE_C_COMPILER=/usr/bin/clang-18 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-18
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=/usr/bin/ld.lld-18
+            -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=/usr/bin/ld.lld-18 -DBUILD_SHARED_LIBS=OFF)
+          cmake -S native/compiler -B "$QFLI_COMPILER_BUILD" "${common[@]}" \
+            -DFETCHCONTENT_SOURCE_DIR_LLVM22="$QFLI_HOST_DEPS/$(value llvm22 directory)" \
+            -DQFLI_BUILD_COMPILER_TESTS=ON -DLLVM_ENABLE_PIC=ON \
+            -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_LINK_LLVM_DYLIB=OFF \
+            -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_PARALLEL_LINK_JOBS=1 \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/compiler-configure.log"
+          cmake --build "$QFLI_COMPILER_BUILD" --target qfli_compiler --parallel 2 \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/compiler-build.log"
+          {
+            df -h "$RUNNER_TEMP"
+            free -h
+            du -sh "$QFLI_HOST_DEPS" "$QFLI_COMPILER_BUILD"
+          } | tee "$QFLI_HOST_EVIDENCE/after-compiler.txt"
+          cmake -S native/portable -B "$QFLI_RUNTIME_BUILD" "${common[@]}" \
+            -DFETCHCONTENT_SOURCE_DIR_WASMEDGE="$QFLI_HOST_DEPS/$(value wasmedge directory)" \
+            -DFETCHCONTENT_SOURCE_DIR_FMT="$QFLI_HOST_DEPS/$(value fmt directory)" \
+            -DFETCHCONTENT_SOURCE_DIR_SPDLOG="$QFLI_HOST_DEPS/$(value spdlog directory)" \
+            -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON -DCMAKE_DISABLE_FIND_PACKAGE_spdlog=ON \
+            -DQFLI_BUILD_WASM_TESTS=ON -DWASMEDGE_USE_LLVM=OFF \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/runtime-configure.log"
+          cmake --build "$QFLI_RUNTIME_BUILD" --target qfli_wasm --parallel 2 \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/runtime-build.log"
+          {
+            df -h "$RUNNER_TEMP"
+            free -h
+            du -sh "$QFLI_HOST_DEPS" "$QFLI_COMPILER_BUILD" "$QFLI_RUNTIME_BUILD"
+          } | tee "$QFLI_HOST_EVIDENCE/after-runtime.txt"
+      - name: Run actual host NAPI lifecycle and cleanup regression
+        run: |
+          set -euo pipefail
+          # Match apt's Node headers/runtime. LLVM's bin supplies ld.lld to the
+          # existing harness; no Android/OHOS/iOS archives or cached host tree.
+          PATH="/usr/bin:/bin:/usr/lib/llvm-18/bin:$PATH" \
+            /usr/bin/python3 -I -B native/toolchain/tests/ohos-portable-bridge-regression.py \
+            2>&1 | tee "$QFLI_HOST_EVIDENCE/actual-worker-regression.log"
+      - name: Retain host build metadata and final resource usage
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$QFLI_HOST_EVIDENCE"
+          for build in "$QFLI_COMPILER_BUILD" "$QFLI_RUNTIME_BUILD"; do
+            if [[ -d "$build" ]]; then
+              label="$(basename "$build")"
+              for item in CMakeCache.txt CMakeFiles/CMakeConfigureLog.yaml \
+                CMakeFiles/qfli_compiler.dir/flags.make CMakeFiles/qfli_compiler_probe.dir/link.txt \
+                CMakeFiles/qfli_wasm.dir/flags.make CMakeFiles/qfli_wasm_probe.dir/link.txt; do
+                if [[ -f "$build/$item" ]]; then
+                  destination="$QFLI_HOST_EVIDENCE/$label/$item"
+                  mkdir -p "$(dirname "$destination")"
+                  cp "$build/$item" "$destination"
+                fi
+              done
+            fi
+          done
+          {
+            df -h "$RUNNER_TEMP"
+            free -h
+            du -sh "$QFLI_HOST_ROOT"
+          } | tee "$QFLI_HOST_EVIDENCE/final-resources.txt"
+      - name: Upload host regression evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-host-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qfli-portable-host/evidence/
+          if-no-files-found: error
+          retention-days: 14
 
   android:
     if: inputs.target == 'all' || inputs.target == 'android'
