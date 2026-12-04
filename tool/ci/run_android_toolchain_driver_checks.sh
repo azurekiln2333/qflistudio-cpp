@@ -62,8 +62,55 @@ PAGE_SIZE_FLAGS=(-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
 
 info "host compiler: $("$HOST_CC" --version | sed -n '1p')"
 info "NDK clang: $("$CLANG" --version | sed -n '1p')"
+info "NDK llvm-readelf: $("$READELF" --version | sed -n '1p')"
 info "pinned NDK: $NDK_VERSION, API $NDK_API"
 info "scratch: $OUT"
+
+has_pie_dynamic_flag() {
+  # LLVM prints "(FLAGS_1) PIE"; GNU readelf adds "Flags:" before the
+  # tokens. Require DT_FLAGS_1's actual tag and a whole PIE flag, not text
+  # from another dynamic entry or a library name containing PIE.
+  grep -Eq \
+    '^[[:space:]]*0x0*6[fF]{6}[bB][[:space:]]+\(FLAGS_1\)[[:space:]]+(Flags:[[:space:]]+)?([[:upper:]_]+[[:space:]]+)*PIE([[:space:]]|$)' \
+    <<<"$1"
+}
+
+check_dynamic_flag_grammar() {
+  local dynamic
+  local -a valid=(
+    '  0x000000006ffffffb (FLAGS_1) PIE'
+    '  0x000000006ffffffb (FLAGS_1) NOW PIE NODELETE'
+    '  0x000000006ffffffb (FLAGS_1) Flags: PIE'
+    '  0x000000006ffffffb (FLAGS_1) Flags: NOW PIE'
+  )
+  local -a invalid=(
+    ''
+    '  0x000000006ffffffb (FLAGS_1) NOW'
+    '  0x000000006ffffffb (FLAGS_1) Flags: NOW'
+    '  0x000000006ffffffb (FLAGS_1) Flags:'
+    '  0x000000006ffffffb (FLAGS_1) XPIE'
+    '  0x000000006ffffffb (FLAGS_1) Flags: PIE_SUFFIX'
+    '  0x000000006ffffffb (FLAGS_1) DF_1_PIE'
+    '  0x000000000000001e (FLAGS) Flags: PIE'
+    '  0x0000000000000001 (NEEDED) Shared library: [libPIE.so]'
+    '  0x0000000000000001 (FLAGS_1) PIE'
+    $'  0x000000006ffffffb (FLAGS_1) NOW\nPIE'
+  )
+  for dynamic in "${valid[@]}"; do
+    has_pie_dynamic_flag "$dynamic" ||
+      fail "DF_1_PIE grammar check rejected a valid row: $dynamic"
+  done
+  for dynamic in "${invalid[@]}"; do
+    if has_pie_dynamic_flag "$dynamic"; then
+      fail "DF_1_PIE grammar check accepted an invalid row: $dynamic"
+    fi
+  done
+  info "DF_1_PIE row grammar checks passed: ${#valid[@]} valid, ${#invalid[@]} invalid"
+}
+
+# These text fixtures test only the matcher. Every real Android ELF must still
+# independently pass inspect_android_pie below with its own readelf output.
+check_dynamic_flag_grammar
 
 # Compile and link every production driver unit on the host with the dedicated
 # interpreter test define. Do not execute this binary in this script.
@@ -105,6 +152,8 @@ inspect_android_pie() {
 
   [[ -s "$driver" ]] || fail "$abi driver is missing or empty: $driver"
   header="$("$READELF" -h "$driver")"
+  info "== $abi llvm-readelf ELF header ($driver)"
+  info "$header"
   elf_type="$(sed -n 's/^[[:space:]]*Type:[[:space:]]*\([[:alnum:]_]*\).*$/\1/p' <<<"$header")"
   [[ "$elf_type" == "DYN" ]] || fail "$abi driver ELF type is '$elf_type', not ET_DYN"
   machine="$(sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' <<<"$header")"
@@ -116,6 +165,8 @@ inspect_android_pie() {
   (( entry_value != 0 )) || fail "$abi driver ELF entry point is zero"
 
   program_headers="$("$READELF" --wide -l "$driver")"
+  info "== $abi llvm-readelf program headers"
+  info "$program_headers"
   interp_count="$(grep -Ec '^[[:space:]]*INTERP[[:space:]]' <<<"$program_headers" || true)"
   [[ "$interp_count" == "1" ]] || fail "$abi driver must have exactly one PT_INTERP"
   grep -Fq '[Requesting program interpreter: /system/bin/linker64]' <<<"$program_headers" ||
@@ -149,7 +200,9 @@ inspect_android_pie() {
   (( load_count > 0 )) || fail "$abi driver has no PT_LOAD segments"
 
   dynamic="$("$READELF" -d "$driver")"
-  grep -Eq '\(FLAGS_1\).*Flags:.*(^|[[:space:],])PIE([[:space:],]|$)' <<<"$dynamic" ||
+  info "== $abi llvm-readelf dynamic table"
+  info "$dynamic"
+  has_pie_dynamic_flag "$dynamic" ||
     fail "$abi driver dynamic flags do not include DF_1_PIE"
   info "$abi ELF verified: ET_DYN, $machine, Android linker64, DF_1_PIE, nonzero entry, $load_count aligned PT_LOAD segments"
 }
@@ -159,7 +212,8 @@ for abi in arm64-v8a x86_64; do
   driver="$OUT/$abi/libqfli_toolchain.so"
   info "== $abi production driver PIE ($target)"
   # The production cross builds intentionally omit QFLI_DRIVER_HOST_TEST.
-  "$CLANG" --target="$target" -std=gnu17 -Wall -Wextra -Werror -O2 \
+  # Clang -v records the actual NDK linker invocation without changing flags.
+  "$CLANG" -v --target="$target" -std=gnu17 -Wall -Wextra -Werror -O2 \
     -I "$TOOLCHAIN" -fPIE -pie "${PAGE_SIZE_FLAGS[@]}" \
     -o "$driver" "${DRIVER_SOURCES[@]}" -ldl
   inspect_android_pie "$driver" "$abi"
@@ -179,6 +233,8 @@ done
   done < <(find "$OUT" -type f -name 'libqfli_toolchain.so' -print | sort)
   echo
   echo 'Covers: strict host compilation and linking of all production driver units, plus Android PIE links for arm64-v8a and x86_64 with ELF header, PT_INTERP, DF_1_PIE, entry-point and PT_LOAD alignment checks.'
+  echo
+  echo 'DT_FLAGS_1 grammar regressions cover LLVM token-only and GNU Flags: rows, missing flags, wrong tags and PIE lookalikes. Actual readelf tables and NDK linker invocations are in the job log.'
   echo
   echo 'The host-only loader define was rejected when __ANDROID__ was defined.'
   echo
