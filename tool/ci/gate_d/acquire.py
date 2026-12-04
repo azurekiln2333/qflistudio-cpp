@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Acquire only native artifacts uploaded by this run's successful ABI jobs.
+
+The parent run can still be running. Its API head SHA is recorded separately
+from the actual checkout SHA of the reusable workflow and package manifests.
+Artifact names never select an artifact: the exact successful upload-step log
+supplies the ID, digest and size that the artifact API and bytes must match.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+
+from gate_d_input_package import (
+    CHUNK, MAX_ENTRIES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, InputError,
+    inspect_package, no_symlink_path, read_regular, read_zip_member,
+    relative_path, require, strict_json, zip_members,
+)
+from collect_inputs import package_manifest
+
+REPOSITORY = "azurekiln2333/qflistudio-cpp"
+REPO = Path(__file__).resolve().parents[3]
+ABIS = ("arm64-v8a", "x86_64")
+MAX_ARCHIVE_BYTES = 512 << 20
+MAX_LOG_BYTES = 64 << 20
+MAX_API_BYTES = 8 << 20
+
+
+def decimal(value: object, label: str) -> str:
+    require(type(value) in (str, int) and
+            re.fullmatch(r"[1-9][0-9]*", str(value)) is not None, f"invalid {label}")
+    return str(value)
+
+
+def sha(value: object, label: str) -> str:
+    require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None,
+            f"invalid {label}")
+    return value
+
+
+def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
+    """Bound disk growth and time while gh follows GitHub's artifact redirect."""
+    with target.open("xb") as output, tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(["gh", "api", endpoint], stdout=output, stderr=errors)
+        deadline = time.monotonic() + 300
+        try:
+            while process.poll() is None:
+                require(time.monotonic() < deadline, "GitHub API request timed out")
+                require(os.fstat(output.fileno()).st_size <= maximum and
+                        os.fstat(errors.fileno()).st_size <= MAX_API_BYTES,
+                        "GitHub API response exceeded byte cap")
+                time.sleep(0.1)
+            require(process.returncode == 0, f"GitHub API request failed: {endpoint}")
+            require(os.fstat(output.fileno()).st_size <= maximum,
+                    "GitHub API response exceeded byte cap")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+def api(endpoint: str) -> dict:
+    with tempfile.TemporaryDirectory(prefix="gate-d-api-", dir=os.environ["RUNNER_TEMP"]) as scratch:
+        target = Path(scratch) / "response.json"
+        gh_to_file(f"repos/{REPOSITORY}/{endpoint}", target, MAX_API_BYTES)
+        return strict_json(read_regular(target, maximum=MAX_API_BYTES, retain=True)[1], endpoint)
+
+
+def authenticate_run(run: dict, run_id: str, attempt: int, checkout: str) -> dict:
+    require(decimal(run.get("id"), "API run ID") == run_id and
+            type(run.get("run_attempt")) is int and run["run_attempt"] == attempt,
+            "API run/attempt differs from requested producer")
+    require(run.get("repository", {}).get("full_name") == REPOSITORY, "wrong producer repository")
+    sha(run.get("head_sha"), "API run head SHA")
+    require(run.get("path") in (".github/workflows/app-installers.yml",
+                                 ".github/workflows/android-link-input-diagnostic.yml"),
+            "unexpected parent producer workflow")
+    workflows = run.get("referenced_workflows")
+    require(isinstance(workflows, list), "missing reusable workflow identity")
+    prefix = f"{REPOSITORY}/.github/workflows/native-artifacts.yml@"
+    native = [item for item in workflows if isinstance(item, dict) and
+              isinstance(item.get("path"), str) and item["path"].startswith(prefix)]
+    require(len(native) == 1 and native[0].get("sha") == checkout,
+            "native reusable workflow does not bind actual checkout SHA")
+    return native[0]
+
+
+def successful_step(job: dict, name: str) -> dict:
+    rows = [item for item in job.get("steps", []) if item.get("name") == name]
+    require(len(rows) == 1 and rows[0].get("status") == "completed" and
+            rows[0].get("conclusion") == "success", f"missing successful step: {name}")
+    return rows[0]
+
+
+def select_jobs(jobs: list[dict], run: dict, attempt: int) -> dict[str, dict]:
+    result = {}
+    ids = [decimal(job.get("id"), "job ID") for job in jobs]
+    require(len(ids) == len(set(ids)), "duplicate API job ID")
+    for abi in ABIS:
+        matches = [job for job in jobs if isinstance(job.get("name"), str) and
+                   re.search(r"(?:^| / )Android " + re.escape(abi) + r"$", job["name"])]
+        require(len(matches) == 1, f"expected one native producer job: {abi}")
+        job = matches[0]
+        require(job.get("run_id") == run["id"] and
+                type(job.get("run_attempt")) is int and job["run_attempt"] == attempt and
+                job.get("head_sha") == run["head_sha"] and
+                job.get("status") == "completed" and job.get("conclusion") == "success",
+                f"native producer job is not a successful current-attempt job: {abi}")
+        for name in ("Build and validate the native toolchain", "Package download", "Upload native package"):
+            successful_step(job, name)
+        result[abi] = job
+    return result
+
+
+def step_lines(log: str, step: dict) -> list[str]:
+    start = datetime.fromisoformat(step["started_at"].replace("Z", "+00:00"))
+    end = datetime.fromisoformat(step["completed_at"].replace("Z", "+00:00")) + timedelta(seconds=1)
+    result = []
+    for line in log.splitlines():
+        stamp, separator, text = line.partition(" ")
+        if not separator:
+            continue
+        try:
+            observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if observed.tzinfo is not None and start <= observed < end:
+            result.append(text)
+    require(bool(result), "authenticated job log omits requested step output")
+    return result
+
+
+def authenticate_log(log: str, job: dict, abi: str, checkout: str) -> dict:
+    checkout_steps = [step for step in job.get("steps", []) if
+                      step.get("name", "").startswith("Run actions/checkout@")]
+    require(len(checkout_steps) == 1, "expected one checkout step")
+    step = successful_step(job, checkout_steps[0]["name"])
+    checkout_lines = step_lines(log, step)
+    observed = []
+    for index, line in enumerate(checkout_lines[:-1]):
+        if re.fullmatch(r"\[command\].*[/\\]git log -1 --format=%H", line):
+            observed.append(checkout_lines[index + 1])
+    require(observed == [checkout], "producer checkout log differs from actual hosted checkout")
+    lines = step_lines(log, successful_step(job, "Upload native package"))
+    name = f"qfli-native-android-{abi}"
+    final, complete, digests = [], [], []
+    for line in lines:
+        match = re.fullmatch(r"Artifact " + re.escape(name) +
+                            r" successfully finalized\. Artifact ID ([1-9][0-9]*)", line)
+        if match:
+            final.append(match[1])
+        match = re.fullmatch(r"Artifact " + re.escape(name) +
+                            r" has been successfully uploaded! Final size is ([1-9][0-9]*) bytes\. Artifact ID is ([1-9][0-9]*)", line)
+        if match:
+            complete.append((match[2], int(match[1])))
+        match = re.fullmatch(r"SHA256 digest of uploaded artifact is ([0-9a-f]{64})", line)
+        if match:
+            digests.append(match[1])
+    require(len(final) == len(complete) == len(digests) == 1 and final[0] == complete[0][0],
+            "upload step lacks one unambiguous finalized artifact identity")
+    return {"id": final[0], "name": name, "size": complete[0][1], "sha256": digests[0]}
+
+
+def authenticate_artifact(artifact: dict, upload: dict, run: dict) -> dict:
+    require(decimal(artifact.get("id"), "artifact ID") == upload["id"] and
+            artifact.get("name") == upload["name"] and artifact.get("expired") is False,
+            "artifact API identity differs from successful upload")
+    require(type(artifact.get("size_in_bytes")) is int and
+            0 < artifact["size_in_bytes"] == upload["size"] <= MAX_ARCHIVE_BYTES and
+            artifact.get("digest") == "sha256:" + upload["sha256"],
+            "artifact API digest/size differs from successful upload")
+    workflow = artifact.get("workflow_run", {})
+    require(workflow.get("id") == run["id"] and workflow.get("head_sha") == run["head_sha"],
+            "artifact belongs to a different run/head")
+    return upload
+
+
+def unpack_outer(outer: Path, scratch: Path, abi: str) -> tuple[Path, dict]:
+    filename = f"qfli-native-android-{abi}.tar.gz"
+    with zipfile.ZipFile(outer) as archive:
+        entries = zip_members(archive, maximum=MAX_ARCHIVE_BYTES)
+        require(len(archive.infolist()) == 2 and
+                {entry.filename for entry in entries} == {filename, filename + ".sha256"},
+                "outer artifact must contain only the exact archive and checksum")
+        checksum = archive.getinfo(filename + ".sha256")
+        require(checksum.file_size <= 4096, "oversized inner archive checksum")
+        raw = archive.read(checksum)
+        match = re.fullmatch(rb"([0-9a-f]{64})  " + re.escape(filename.encode()) + rb"\n", raw)
+        require(match is not None, "inner archive checksum names the wrong member")
+        target = scratch / filename
+        metadata = read_zip_member(archive, archive.getinfo(filename), target, maximum=MAX_ARCHIVE_BYTES)
+        require(metadata["sha256"] == match[1].decode(), "inner archive checksum mismatch")
+    return target, metadata
+
+
+def extract_package(archive_path: Path, output: Path, abi: str) -> dict[str, dict]:
+    require(not output.exists() and not output.is_symlink(), "package output must be fresh")
+    no_symlink_path(output.parent, directory=True)
+    output.mkdir()
+    seen, regular, extracted = set(), set(), {}
+    total = 0
+    with gzip.open(archive_path, "rb") as decoded:
+        with tarfile.open(fileobj=decoded, mode="r:") as archive:
+            for entry in archive:
+                name = relative_path(entry.name.rstrip("/") if entry.isdir() else entry.name)
+                require(name not in seen and len(seen) < MAX_ENTRIES, "duplicate/excessive tar member")
+                require(entry.isdir() or entry.isreg(), f"special/link tar member: {name}")
+                require(not entry.issparse() and not entry.linkname and
+                        set(entry.pax_headers) <= {"mtime", "atime", "ctime"},
+                        f"unsupported tar sparse/path metadata: {name}")
+                require(not any("/".join(name.split("/")[:index]) in regular
+                                for index in range(1, len(name.split("/")))), "tar file/ancestor collision")
+                require(0 <= entry.size <= MAX_FILE_BYTES, "tar member exceeds byte cap")
+                total += entry.size
+                require(total <= MAX_TOTAL_BYTES, "tar package exceeds total byte cap")
+                seen.add(name)
+                target = output / name
+                if entry.isdir():
+                    require(entry.size == 0, "nonempty tar directory")
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                require(not any(item.startswith(name + "/") for item in seen), "tar reverse ancestor collision")
+                regular.add(name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                digest, size = hashlib.sha256(), 0
+                with archive.extractfile(entry) as source, target.open("xb") as destination:
+                    while block := source.read(CHUNK):
+                        size += len(block)
+                        require(size <= entry.size, "tar expanded past declared extent")
+                        digest.update(block)
+                        destination.write(block)
+                require(size == entry.size, "tar member shorter than declared extent")
+                extracted[name] = {"path": name, "size": size, "sha256": digest.hexdigest()}
+            decoded.seek(archive.offset)
+            trailer = decoded.read((1 << 20) + 1)
+            require(1024 <= len(trailer) <= 1 << 20 and not any(trailer),
+                    "tar has missing terminators or unindexed trailing bytes")
+    members = inspect_package(output, abi)
+    require(members == extracted, "extracted package differs from original tar inventory")
+    return members
+
+
+def acquire(run_id: str, attempt: int, checkout: str, output: Path) -> dict:
+    require(output.is_absolute() and not output.exists() and not output.is_symlink(),
+            "output directory must be fresh and absolute")
+    no_symlink_path(output.parent, directory=True)
+    run = api(f"actions/runs/{run_id}/attempts/{attempt}")
+    workflow = authenticate_run(run, run_id, attempt, checkout)
+    jobs = []
+    for page in range(1, 11):
+        response = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")
+        batch = response.get("jobs")
+        require(isinstance(batch, list) and len(batch) <= 100, "invalid jobs API page")
+        jobs.extend(batch)
+        if len(batch) < 100:
+            require(response.get("total_count") == len(jobs), "incomplete attempt job inventory")
+            break
+    else:
+        raise InputError("attempt has too many jobs")
+    selected = select_jobs(jobs, run, attempt)
+    output.mkdir()
+    (output / "packages").mkdir()
+    (output / "evidence").mkdir()
+    records = {}
+    for abi, job in selected.items():
+        root = output / "evidence" / abi
+        root.mkdir()
+        job_id = decimal(job["id"], "job ID")
+        log_file = root / "job.log"
+        gh_to_file(f"repos/{REPOSITORY}/actions/jobs/{job_id}/logs", log_file, MAX_LOG_BYTES)
+        log_metadata, log_raw = read_regular(log_file, maximum=MAX_LOG_BYTES, retain=True)
+        upload = authenticate_log(log_raw.decode("utf-8"), job, abi, checkout)
+        artifact = api(f"actions/artifacts/{upload['id']}")
+        authenticate_artifact(artifact, upload, run)
+        outer = root / "artifact.zip"
+        gh_to_file(f"repos/{REPOSITORY}/actions/artifacts/{upload['id']}/zip", outer, upload["size"])
+        outer_identity, _ = read_regular(outer, maximum=MAX_ARCHIVE_BYTES)
+        require(outer_identity == {key: upload[key] for key in ("size", "sha256")},
+                "downloaded archive differs from authenticated API/log digest and size")
+        inner, inner_identity = unpack_outer(outer, root, abi)
+        package = output / "packages" / abi
+        members = extract_package(inner, package, abi)
+        manifest, producer = package_manifest(package, members, abi, checkout, run_id, attempt, job_id)
+        require(manifest["packagerSha256"] == read_regular(REPO / "native/toolchain/package-ci-artifact.py")[0]["sha256"],
+                "package was produced by different packager source")
+        records[abi] = {"job": job, "jobLog": log_metadata, "artifact": artifact,
+                        "upload": upload, "outerArchive": outer_identity, "innerArchive": inner_identity,
+                        "producer": producer, "members": list(members.values())}
+    record = {"schema": "gate-d-producer/1", "diagnosticOnly": True,
+              "source": {"repository": REPOSITORY, "sha": checkout},
+              "runId": run_id, "attempt": attempt, "apiHeadSha": run["head_sha"],
+              "run": run, "referencedWorkflow": workflow,
+              "abiJobs": {abi: str(selected[abi]["id"]) for abi in ABIS}, "abis": records,
+              "nextUidVerified": False, "productionEligible": False}
+    (output / "producer.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return record
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--attempt", required=True, type=int)
+    parser.add_argument("--checkout-sha", required=True)
+    parser.add_argument("--output-dir", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        run_id = decimal(args.run, "run ID")
+        require(args.attempt > 0, "attempt must be positive")
+        checkout = sha(args.checkout_sha, "checkout SHA")
+        require(os.environ.get("GITHUB_ACTIONS") == "true" and
+                os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "hosted Actions runner required")
+        require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY and
+                os.environ.get("GITHUB_RUN_ID") == run_id and
+                os.environ.get("GITHUB_RUN_ATTEMPT") == str(args.attempt), "current runner run/attempt mismatch")
+        actual = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+        require(actual == checkout == os.environ.get("GITHUB_SHA"),
+                "actual checkout, requested SHA and GITHUB_SHA differ")
+        acquire(run_id, args.attempt, checkout, args.output_dir)
+        return 0
+    except (InputError, OSError, ValueError, KeyError, TypeError, MemoryError, RecursionError,
+            subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
+        print(f"Gate D acquisition rejected: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
