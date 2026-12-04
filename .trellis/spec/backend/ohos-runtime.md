@@ -41,6 +41,22 @@ Legacy executor/compiler/linker/runtime path options are optional declarations
 for source compatibility and are unused by this backend. The type package is
 `cpp/types/libqfli_ohos_runner/`, registered by `entry/oh-package.json5`.
 
+The private interop bridge additionally exposes:
+
+```typescript
+reserveBackend(cacheDirectory: string): BackendLease | null;
+releaseBackend(lease: BackendLease): boolean;
+createInterop({toolchainRoot, backendLease}): RunnerHandle | null;
+startInterop(handle, {action, projectPath, entryFile, cacheDirectory,
+  stdinPresent, stdin, argv, timeoutMs}): Promise<InteropNativeOutcome>;
+stopAndRelease(handle): Promise<{runtimeStopped: boolean, resourcesReleased: boolean}>;
+```
+
+`InteropNativeOutcome` contains `exitCode`, `text`, `outputTruncated` and owned
+`artifact: Uint8Array`. Only a successful source compile returns artifact bytes.
+The existing editor `RunnerOptions` also accepts an optional `backendLease`.
+These private fields do not extend the external Want/request contract.
+
 MethodChannel `qfli_forge/native` retains `start({runId,type,projectPath,entryFile,
 sources?}) -> {available:boolean}` and `cancel({runId})`. EventChannel
 `qfli_forge/native/events` retains independent stdout/stderr line events and
@@ -167,6 +183,42 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
 
 ## 4. Validation & Error Matrix
 
+### Private interop ownership
+
+- Reserve the application's shared cache directory before asynchronous resource
+  preparation. The native owner and a nonblocking directory-FD `flock` exclude
+  other Ability runtimes/processes using that directory. Bind its device/inode
+  to the lease and recheck it at launch. A supplied invalid or consumed lease
+  never falls back to automatic acquisition. Directory-lock failure rejects.
+- A successful create binds a lease to one handle; launch is a separate step.
+  After launch, external release cannot close the lock before native cleanup.
+  Release by an old already-released lease cannot affect a successor. Preserve
+  existing automatic reservation for editor callers without an explicit lease.
+- Interop accepts one canonical selected source, no source list or compiler
+  options. Compile never runs user main. Explicit stdin, including empty, wins;
+  absence snapshots staged `input.txt`, or uses EOF when absent. Bound the
+  explicit UTF-8 input to 4096 bytes and fallback snapshot to 262144 bytes.
+- Drain both streams concurrently after the shared retained UTF-8 prefix reaches
+  4096 bytes. Set truncation and discard further retained bytes without creating
+  interop streaming callbacks or an unbounded native-to-ArkTS event queue.
+- Capture the steady-clock budget synchronously at native admission. A watchdog
+  requests cancellation; fence compiler/runtime launch, artifact export and JS
+  Promise delivery. Export verified complete WASI bytes, at most 32 MiB, before
+  scratch deletion. Cancel/failure/late delivery returns no artifact.
+- Completion and stop confirmation are separate. Confirm stop only after actual
+  sessions, descriptors, readers and scratch cleanup. Failed deletion retains
+  the owner and returns `resourcesReleased:false`; retry after repair is real
+  cleanup, not inferred from an exit event. A stop work item holds its external
+  handle reference through its last raw handle access, including failed retries.
+
+| Interop condition | Required result |
+| --- | --- |
+| Cache owner busy, wrong cache inode or consumed explicit lease | Reject admission/launch without an automatic fallback |
+| Nonempty options/source list, malformed finite input or invalid budget | Reject private request before queued work |
+| Cancellation/deadline before delivery | Status 130/124 and no exported artifact |
+| Scratch deletion or descriptor cleanup failure | Retain ownership and return false cleanup confirmation |
+| Repeated successful stop or stale lease release | Idempotent result without touching successor ownership |
+
 | Condition | Required behavior |
 | --- | --- |
 | Dependency archive SHA mismatch, unsafe/special SDK entry or missing required resource | Fail packaging without replacing the previous ZIP |
@@ -184,6 +236,13 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
 
 ## 5. Good / Base / Bad Cases
 
+- Private interop good: compile one source without calling main, copy WASI bytes
+  before cleanup, and retain the independent bytes after scratch removal.
+- Private interop base: host NAPI and selected SDK compilation establish their
+  stated source/host coverage; actual OHOS locking/grants remain platform gates.
+- Private interop bad: release a reservation on Promise settlement alone,
+  abandon underlying I/O with `Promise.race`, or infer revoke from file deletion.
+
 - Good: actual app compiles original C/C++ sources, standard-library exceptions,
   thread/join, mutex/condition-variable and atomics examples, preserves statuses
   and accepts a fresh run after errors and cancellation.
@@ -193,6 +252,14 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
   threading lessons, or infer ordinary-app execution from `hdc shell` results.
 
 ## 6. Tests Required
+
+- Run `native/toolchain/tests/ohos-portable-bridge-regression.py` on a hosted
+  runner with actual host Clang/WasmEdge and NAPI. Retain all legacy cases and
+  exercise source-only compile/run, empty/fallback stdin, bounded floods,
+  cancellation and delayed delivery, independent artifact bytes, worker/process
+  directory-lock contention and real permission-induced cleanup failure/retry.
+  `UV_THREADPOOL_SIZE=1` plus an outer timeout must catch stop/worker deadlocks.
+  Source review alone does not execute or accept these cases.
 
 - Run the actual package script and negative dependency-hash, missing-resource,
   traversal and special-file cases. Verify the resulting ZIP CRC, SHA256,
@@ -219,6 +286,11 @@ entry points share one broadcast EventChannel subscription and run-ID counter.
   `lib/main.dart` HAP afterward, then verify the ordinary terminal and shared UI.
 
 ## 7. Wrong vs Correct
+
+Wrong: allow a GC finalizer or external release to close a launched owner's
+directory FD while work or cleanup remains active.
+Correct: bind once, fence external release after launch, and keep ownership until
+verified cleanup closes that owner's open-file description.
 
 Wrong: keep retrying `execve` against installed Clang after release-app EACCES.
 Correct: use the signed in-process compiler and interpreter for the ordinary
