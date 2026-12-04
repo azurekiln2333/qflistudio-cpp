@@ -499,136 +499,479 @@ def verify_driver_events(raw: bytes, challenge: str, request: dict, label: str) 
     return "".join(text), exit_code
 
 
-def verify_trace(trace: object, variant: str, device: dict, case: dict,
-                 expected_link_paths: set[str]) -> tuple[bool, list[str]]:
-    require(isinstance(trace, dict) and trace.get("schema") == "gate-d-load-trace/1" and
-            trace.get("diagnosticOnly") is True and trace.get("variant") == variant,
-            "trace schema/variant mismatch")
-    process = trace.get("process")
-    require(isinstance(process, dict) and all(type(process.get(key)) is int for key in
-            ("pid", "uid", "api", "pageSize")), "trace process facts are malformed")
-    events = trace.get("events")
-    require(isinstance(events, list) and len(events) <= 250000, "trace event list exceeds cap")
-    for sequence, event in enumerate(events):
-        require(isinstance(event, dict) and event.get("seq") == sequence and event.get("observed") is True and
-                type(event.get("pid")) is int and event["pid"] > 0, "trace event is not contiguous/observed")
-    coverage = trace.get("coverage")
-    require(isinstance(coverage, dict) and
-            all(type(coverage.get(key)) is bool for key in ("exec", "load", "descendants", "reads")) and
-            coverage.get("mechanism") == "ptrace-syscall" and
-            coverage.get("loadScope") == "all-file-backed-mappings", "trace coverage metadata is invalid")
-    reasons = trace.get("reasons")
-    incomplete_reason = trace.get("incompleteReason")
-    require(isinstance(reasons, list) and all(isinstance(item, str) for item in reasons) and
-            (incomplete_reason is None or isinstance(incomplete_reason, str)),
-            "trace incompleteness fields have invalid types")
-    # Current tracer cannot observe every dlopen/load attempt. A positive claim
-    # of complete load coverage is rejected even if other fields claim success.
-    require(coverage["load"] is False and trace.get("complete") is False and
-            "dlopen-load-events-unavailable" in reasons,
-            "trace claims unsupported load coverage")
-    if reasons:
-        require(incomplete_reason == reasons[0], "trace incompleteReason is not its first recorded reason")
-    command = verify_command(case, device.get("nativeLibraryDir", ""), variant)
-    expected_driver = command[2]
-    expected_request = command[4]
-    require(expected_driver.endswith("/libqfli_toolchain.so" if variant == "baseline"
-                                     else "/libqfli_gate_d_mapped.so"),
-            "case command selects the wrong staged driver")
-    if process["uid"] < 0 or process["pageSize"] <= 0 or process["pid"] <= 0:
-        require(not any(coverage[key] for key in ("exec", "load", "descendants", "reads")),
-                "unobserved process identity contradicts positive trace coverage")
+LOADER_ENTRYPOINTS = ("__loader_dlopen", "__loader_android_dlopen_ext")
+TRACE_MECHANISM = "ptrace-syscall+hardware-loader-entry"
+TRACE_LOAD_SCOPE = "+".join(LOADER_ENTRYPOINTS)
+RUNTIME_LIBRARIES = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libc++_shared.so"}
+UINT64_MAX = (1 << 64) - 1
+
+
+class TraceVerificationError(VerifyError):
+    """Keep observed violations even when another trace field is malformed."""
+
+    def __init__(self, findings: list[str], unsafe: list[str]):
+        self.unsafe = list(unsafe)
+        super().__init__("; ".join(dict.fromkeys(unsafe + findings)))
+
+
+def trace_integer(value: object, label: str, minimum: int = 0,
+                  maximum: int = UINT64_MAX) -> int:
+    require(type(value) is int and minimum <= value <= maximum, f"invalid {label}")
+    return value
+
+
+def trace_path(value: object, label: str) -> str:
+    require(isinstance(value, str) and value.startswith("/") and "\x00" not in value and
+            len(value) < 4096 and all(part not in ("", ".", "..") for part in value.split("/")[1:]),
+            f"invalid {label}")
+    return value
+
+
+def private_link_name(raw: bytes, expected_paths: set[str]) -> bool:
+    # Do not UTF-8 decode loader filenames. These are the actual observed bytes,
+    # including a partial prefix when the stopped tracee could not be read fully.
+    clean = raw.removesuffix(b" (deleted)")
+    return (b"libqfli_link_" in clean or b"crtbegin_so.o" in clean or b"crtend_so.o" in clean or
+            any(clean == path.encode("utf-8", "surrogatepass") for path in expected_paths) or
+            (b"sysroot/" in clean and clean.rsplit(b"/", 1)[-1] in
+             (b"libc.so", b"libm.so", b"libdl.so")))
+
+
+def trace_error(value: object, label: str, gaps: list[str]) -> None:
+    require(value is None or (isinstance(value, str) and 0 < len(value) <= 159),
+            f"invalid {label}")
+    if value is not None:
+        patterns = {"filename.readError": r"loader-filename-(?:read:errno=[0-9]+|unterminated)",
+                    "extinfo.flagsReadError": r"loader-extinfo-flags-read:errno=[0-9]+",
+                    "extinfo.libraryFdReadError": r"loader-extinfo-library-fd-read:errno=[0-9]+",
+                    "extinfo.libraryFdIdentityError": r"loader-extinfo-library-fd-(?:stat|path):errno=[0-9]+",
+                    "extinfo.libraryFdOffsetReadError": r"loader-extinfo-library-fd-offset-read:errno=[0-9]+"}
+        require(label in patterns and re.fullmatch(patterns[label], value) is not None,
+                f"unsupported {label}")
+        gaps.append(f"{label}: {value}")
+
+
+def verify_loader_request(event: dict, arm: dict | None, gaps: list[str]) -> None:
+    require(set(event) == {"seq", "kind", "pid", "observed", "entrypoint", "pc", "filename",
+                           "flags", "caller", "callerReadError", "extinfo"},
+            "load-request fields differ from trace/2")
+    entrypoint = event["entrypoint"]
+    require(entrypoint in LOADER_ENTRYPOINTS and arm is not None,
+            "load-request has no live armed loader")
+    require(trace_integer(event["pc"], "loader pc", 1) == arm[entrypoint],
+            "load-request PC differs from armed entrypoint")
+    trace_integer(event["flags"], "loader flags", maximum=(1 << 32) - 1)
+    trace_error(event["callerReadError"], "callerReadError", gaps)
+    if event["caller"] is None:
+        require(event["callerReadError"] is not None, "unobserved caller has no read error")
     else:
-        require(process["uid"] == device.get("uid") and process["api"] == device.get("api") and
-                process["pageSize"] == device.get("pageSize"), "trace process differs from app process")
-    root_pid = process["pid"]
-    root_exec = False
-    root_exit = False
-    executable_by_pid = {}
-    exited = set()
-    observed_reads = set()
-    unsafe = []
+        trace_integer(event["caller"], "loader caller")
+    filename = event["filename"]
+    require(isinstance(filename, dict) and set(filename) ==
+            {"pointer", "isNull", "terminated", "bytesHex", "readError"}, "invalid loader filename fields")
+    pointer = trace_integer(filename["pointer"], "filename pointer")
+    require(type(filename["isNull"]) is bool and filename["isNull"] == (pointer == 0) and
+            type(filename["terminated"]) is bool, "filename null/termination facts disagree")
+    raw_hex = filename["bytesHex"]
+    require(isinstance(raw_hex, str) and len(raw_hex) <= 8192 and
+            re.fullmatch(r"(?:[0-9a-f]{2})*", raw_hex) is not None,
+            "filename bytesHex is not bounded canonical hex")
+    raw = bytes.fromhex(raw_hex)
+    require(b"\x00" not in raw, "observed filename includes its NUL terminator")
+    trace_error(filename["readError"], "filename.readError", gaps)
+    if pointer == 0:
+        require(not raw and filename["terminated"] is False and filename["readError"] is None,
+                "null filename has invented bytes/error/terminator")
+    elif filename["terminated"]:
+        require(len(raw) < 4096 and filename["readError"] is None,
+                "terminated filename has contradictory bounds/error")
+    else:
+        require(filename["readError"] is not None, "unterminated filename has no observation error")
+
+    info = event["extinfo"]
+    if entrypoint == LOADER_ENTRYPOINTS[0]:
+        require(info is None, "ordinary dlopen has invented extinfo")
+        return
+    fields = {"pointer", "isNull", "flags", "flagsReadError", "libraryFd", "libraryFdReadError",
+              "libraryFdPath", "libraryFdDeviceMajor", "libraryFdDeviceMinor", "libraryFdInode",
+              "libraryFdIdentityError", "libraryFdOffset", "libraryFdOffsetReadError"}
+    require(isinstance(info, dict) and set(info) == fields, "invalid android loader extinfo fields")
+    pointer = trace_integer(info["pointer"], "extinfo pointer")
+    require(type(info["isNull"]) is bool and info["isNull"] == (pointer == 0),
+            "extinfo null fact differs from pointer")
+    for key in ("flagsReadError", "libraryFdReadError", "libraryFdIdentityError", "libraryFdOffsetReadError"):
+        trace_error(info[key], f"extinfo.{key}", gaps)
+    unused = fields - {"pointer", "isNull"}
+    if pointer == 0:
+        require(all(info[key] is None for key in unused), "null extinfo has invented observations")
+        return
+    flags = info["flags"]
+    if flags is None:
+        require(info["flagsReadError"] is not None and all(info[key] is None for key in
+                unused - {"flags", "flagsReadError"}), "unobserved extinfo flags have inconsistent fields")
+        return
+    trace_integer(flags, "extinfo flags")
+    require(info["flagsReadError"] is None, "observed extinfo flags also claim a read error")
+    fd_fields = {"libraryFd", "libraryFdReadError", "libraryFdPath", "libraryFdDeviceMajor",
+                 "libraryFdDeviceMinor", "libraryFdInode", "libraryFdIdentityError"}
+    if not flags & 0x10:
+        require(all(info[key] is None for key in fd_fields), "unused library FD fields are not null")
+    elif info["libraryFd"] is None:
+        require(info["libraryFdReadError"] is not None and all(info[key] is None for key in
+                fd_fields - {"libraryFd", "libraryFdReadError"}), "unobserved library FD has inconsistent identity")
+    else:
+        trace_integer(info["libraryFd"], "library FD", -(1 << 31), (1 << 31) - 1)
+        require(info["libraryFdReadError"] is None, "observed library FD also claims a read error")
+        path = info["libraryFdPath"]
+        if path is not None:
+            require(isinstance(path, str) and 0 < len(path) < 4096 and "\x00" not in path,
+                    "invalid library FD path")
+        identity = (info["libraryFdDeviceMajor"], info["libraryFdDeviceMinor"], info["libraryFdInode"])
+        require(all(value is None for value in identity) or all(type(value) is int for value in identity),
+                "partial library FD stat identity")
+        if identity[0] is not None:
+            trace_integer(identity[0], "library FD device major", maximum=(1 << 32) - 1)
+            trace_integer(identity[1], "library FD device minor", maximum=(1 << 32) - 1)
+            trace_integer(identity[2], "library FD inode")
+        if path is None or identity[0] is None:
+            require(info["libraryFdIdentityError"] is not None, "missing library FD identity has no read error")
+    if not flags & 0x20:
+        require(info["libraryFdOffset"] is None and info["libraryFdOffsetReadError"] is None,
+                "unused library FD offset is not null")
+    elif info["libraryFdOffset"] is None:
+        require(info["libraryFdOffsetReadError"] is not None, "unobserved FD offset has no read error")
+    else:
+        trace_integer(info["libraryFdOffset"], "library FD offset", -(1 << 63), (1 << 63) - 1)
+        require(info["libraryFdOffsetReadError"] is None, "observed FD offset also claims a read error")
+
+
+def verify_trace(trace: object, variant: str, device: dict, case: dict,
+                 expected_link_paths: set[str], *, observation: dict | None = None) -> tuple[bool, list[str]]:
+    require(isinstance(trace, dict), "trace is not an object")
+    events = trace.get("events")
+    require(isinstance(events, list), "trace events are not a list")
+    problems: list[str] = []
+    if len(events) > 250000:
+        problems.append("trace event list exceeds cap; bounded prefix retained")
+        events = events[:250000]
+    gaps: list[str] = []
+    unsafe: list[str] = []
+    observed_reads: set[str] = set()
+    loaded: set[str] = set()
+    helper_requests: set[str] = set()
+    private_maps: list[tuple[int, str, int, int]] = []
+    reads: dict[tuple[int, str], list[tuple[int, int]]] = {}
+    tasks: dict[int, dict] = {}
+    root_pid = 0
+    root_exec = root_exit = actual_linker = False
+    initial_arm = False
+    helper_pid = None
+    linker_identity = None
+    slot_offsets = None
+    coverage: dict = {}
+    reasons: list = []
+    claimed_complete = False
     native_root = device.get("nativeLibraryDir", "").rstrip("/") + "/"
-    for event in events:
-        kind = event["kind"]
-        pid = event["pid"]
-        if kind == "process":
-            require(type(event.get("parentPid")) is int and event["parentPid"] > 0 and
-                    event.get("purpose") in ("diagnostic-resolution", "fixture-descendant"),
-                    "malformed observed process event")
-            inherited = executable_by_pid.get(event["parentPid"])
-            if inherited is not None:
-                executable_by_pid[pid] = inherited
-        elif kind == "exec":
-            path = event.get("path")
-            argv = event.get("argv")
-            require(isinstance(path, str) and path.startswith("/") and
-                    isinstance(argv, list) and 1 <= len(argv) <= 4096 and
-                    all(isinstance(item, str) for item in argv), "malformed observed exec")
-            require(not any("libqfli_link_" in item for item in argv) and "libqfli_link_" not in path,
-                    "private link input appears as an exec target/argument")
-            if pid == root_pid:
-                require(path == expected_driver and len(argv) == 3 and argv[0] == expected_driver and
-                        argv[1] == "--qfli-request" and argv[2] == expected_request,
-                        "observed app driver launch differs from exact request")
-                root_exec = True
+    lld = native_root + "libqfli-ld.lld-.so"
+    expected_driver = expected_request = ""
+    identity_available = False
+    try:
+        command = verify_command(case, device.get("nativeLibraryDir", ""), variant)
+        expected_driver, expected_request = command[2], command[4]
+    except (VerifyError, TypeError, AttributeError) as error:
+        problems.append(str(error))
+    try:
+        require(set(trace) == {"schema", "diagnosticOnly", "variant", "process", "events", "coverage",
+                               "complete", "incompleteReason", "reasons"} and
+                trace.get("schema") == "gate-d-load-trace/2" and trace.get("diagnosticOnly") is True and
+                trace.get("variant") == variant, "trace schema/variant mismatch")
+        process = trace.get("process")
+        require(isinstance(process, dict) and set(process) == {"pid", "uid", "api", "pageSize"} and
+                all(type(process[key]) is int for key in process), "trace process facts are malformed")
+        root_pid = trace_integer(process["pid"], "root PID", -1, (1 << 31) - 1)
+        trace_integer(process["uid"], "trace UID", -1, (1 << 32) - 1)
+        trace_integer(process["api"], "trace API", -1, (1 << 31) - 1)
+        trace_integer(process["pageSize"], "trace page size")
+        identity_available = root_pid > 0 and process["uid"] >= 0 and process["api"] > 0 and process["pageSize"] > 0
+        for key in ("uid", "api", "pageSize"):
+            if process[key] >= (0 if key == "uid" else 1) and process[key] != device.get(key):
+                unsafe.append(f"trace process {key} differs from ordinary app process")
+        if root_pid > 0:
+            tasks[root_pid] = {"live": True, "executable": None, "arm": None,
+                               "pending": "initial-root", "maps": [], "armedEver": False}
+        coverage = trace.get("coverage")
+        require(isinstance(coverage, dict) and set(coverage) ==
+                {"exec", "load", "descendants", "reads", "mechanism", "loadScope"} and
+                all(type(coverage[key]) is bool for key in ("exec", "load", "descendants", "reads")) and
+                coverage["mechanism"] == TRACE_MECHANISM and coverage["loadScope"] == TRACE_LOAD_SCOPE,
+                "trace coverage metadata is invalid")
+        require(type(trace.get("complete")) is bool, "trace complete is not boolean")
+        claimed_complete = trace["complete"]
+        reasons = trace.get("reasons")
+        require(isinstance(reasons, list) and len(reasons) <= 48 and
+                all(isinstance(item, str) and 0 < len(item) <= 159 for item in reasons) and
+                len(set(reasons)) == len(reasons), "invalid trace reasons")
+        require("incompleteReason" in trace and
+                ((claimed_complete and reasons == [] and trace["incompleteReason"] is None) or
+                 (not claimed_complete and bool(reasons) and trace["incompleteReason"] == reasons[0])),
+                "complete/reasons/incompleteReason disagree")
+        if not identity_available:
+            require(not any(coverage[key] for key in ("exec", "load", "descendants", "reads")),
+                    "unobserved process identity contradicts positive trace coverage")
+            gaps.append("stopped tracee identity unavailable")
+    except VerifyError as error:
+        problems.append(str(error))
+
+    for sequence, event in enumerate(events):
+        # Inspect independently observed forbidden targets before validating the
+        # rest of this event. A malformed suffix must not erase an earlier fact.
+        if isinstance(event, dict) and event.get("observed") is True:
+            kind = event.get("kind")
+            raw_targets = []
+            if kind == "load-request":
+                name = event.get("filename")
+                if isinstance(name, dict):
+                    raw_hex = name.get("bytesHex")
+                    if isinstance(raw_hex, str) and len(raw_hex) <= 8192 and re.fullmatch(r"(?:[0-9a-f]{2})*", raw_hex):
+                        raw_targets.append(bytes.fromhex(raw_hex))
+                info = event.get("extinfo")
+                if isinstance(info, dict) and isinstance(info.get("libraryFdPath"), str):
+                    raw_targets.append(info["libraryFdPath"].encode("utf-8", "surrogatepass"))
+            elif kind == "exec":
+                path = event.get("path")
+                if isinstance(path, str):
+                    raw_targets.append(path.encode("utf-8", "surrogatepass"))
+                # LLD argv legitimately names the original sysroot CRT/stubs.
+                # The executable itself cannot be one, and no argv may select
+                # the installed private aliases as a tool/runtime replacement.
+                argv = event.get("argv")
+                if isinstance(argv, list):
+                    for value in argv:
+                        if isinstance(value, str) and "libqfli_link_" in value:
+                            unsafe.append(f"Private link alias named in observed exec argv: {value!r}")
+            elif kind == "map":
+                path = event.get("file")
+                protection = event.get("protection")
+                if (isinstance(path, str) and type(protection) is int and protection & 4 and
+                        private_link_name(path.encode("utf-8", "surrogatepass"), expected_link_paths)):
+                    unsafe.append(f"Private link input mapped executable: {path}")
+            for raw in raw_targets:
+                if private_link_name(raw, expected_link_paths):
+                    unsafe.append(f"Private link input named in observed {kind}: {raw!r}")
+        try:
+            require(isinstance(event, dict) and type(event.get("seq")) is int and event["seq"] == sequence and
+                    event.get("observed") is True, "trace event is not contiguous/observed")
+            pid = trace_integer(event.get("pid"), "event PID", 1, (1 << 31) - 1)
+            kind = event.get("kind")
+            if kind == "process":
+                require(set(event) == {"seq", "kind", "pid", "observed", "parentPid", "purpose"},
+                        "invalid process event fields")
+                parent = trace_integer(event.get("parentPid"), "parent PID", 1, (1 << 31) - 1)
+                require(pid not in tasks and parent in tasks and tasks[parent]["live"],
+                        "process has duplicate PID or no live parent")
+                require(sum(1 for item in tasks.values() if item["live"]) < 512,
+                        "live tracee registry exceeds native limit")
+                purpose = event.get("purpose")
+                require(purpose in ("diagnostic-resolution", "fixture-descendant"), "invalid process purpose")
+                if purpose == "diagnostic-resolution":
+                    require(parent == root_pid and not root_exec and helper_pid is None,
+                            "diagnostic helper is not the first preexec root child")
+                    helper_pid = pid
+                elif not root_exec:
+                    gaps.append("fixture descendant observed before primary driver exec")
+                if tasks[parent]["arm"] is None:
+                    gaps.append(f"parent {parent} forked before loader arm")
+                tasks[pid] = {"live": True, "executable": tasks[parent]["executable"], "arm": None,
+                              "pending": "newborn", "maps": [], "armedEver": False}
+                continue
+            require(pid in tasks and tasks[pid]["live"], f"{kind} has no live registered PID")
+            task = tasks[pid]
+            if kind == "loader-arm":
+                require(set(event) == {"seq", "kind", "pid", "observed", "reason", "linker", "slots", "dr7"} and
+                        event["reason"] == task["pending"] and event["reason"] in ("initial-root", "newborn", "exec"),
+                        "loader-arm lifecycle/reason mismatch")
+                require(type(event["dr7"]) is int and event["dr7"] == 5, "loader-arm DR7 readback differs from 5")
+                linker = event["linker"]
+                require(isinstance(linker, dict) and set(linker) ==
+                        {"path", "loadBias", "size", "inode", "deviceMajor", "deviceMinor", "buildId", "sha256"},
+                        "loader-arm linker identity fields are incomplete")
+                path = trace_path(linker["path"], "linker path")
+                require(re.fullmatch(r"(?:/system/bin/linker64|/apex/com[.]android[.]runtime(?:@[0-9]+)?/bin/linker64)",
+                                     path) is not None,
+                        "loader-arm path is not a canonical platform linker64 interpreter")
+                bias = trace_integer(linker["loadBias"], "linker load bias", 1)
+                size = trace_integer(linker["size"], "linker size", 1, 64 * 1024 * 1024)
+                require(any(row["file"] == path and row["address"] == bias and row["offset"] == 0
+                            for row in task["maps"]), "loader-arm has no offset-zero interpreter-base mapping")
+                trace_integer(linker["inode"], "linker inode", 1)
+                for key in ("deviceMajor", "deviceMinor"):
+                    trace_integer(linker[key], "linker " + key, maximum=(1 << 32) - 1)
+                require(isinstance(linker["buildId"], str) and
+                        re.fullmatch(r"(?:[0-9a-f]{2}){1,64}", linker["buildId"]) is not None,
+                        "invalid linker buildId")
+                checked_sha256(linker["sha256"], "linker")
+                current_identity = {key: value for key, value in linker.items() if key != "loadBias"}
+                require(linker_identity is None or current_identity == linker_identity,
+                        "linker identity changed between armed tracees")
+                slots = event["slots"]
+                require(isinstance(slots, list) and len(slots) == 2, "loader-arm must contain two slots")
+                addresses = {}
+                for index, slot in enumerate(slots):
+                    require(isinstance(slot, dict) and set(slot) == {"slot", "entrypoint", "address"} and
+                            type(slot["slot"]) is int and slot["slot"] == index and
+                            slot["entrypoint"] == LOADER_ENTRYPOINTS[index], "loader-arm slot/entrypoint mismatch")
+                    address = trace_integer(slot["address"], "loader slot address", 1)
+                    require(address >= bias and any(row["file"] == path and row["protection"] & 4 and
+                            row["address"] <= address < row["address"] + row["length"] and
+                            row["offset"] + address - row["address"] < size for row in task["maps"]),
+                            "armed loader entrypoint has no matching executable linker mapping")
+                    addresses[slot["entrypoint"]] = address
+                require(len(set(addresses.values())) == 2, "loader-arm addresses are not distinct")
+                offsets = tuple(addresses[name] - bias for name in LOADER_ENTRYPOINTS)
+                require(slot_offsets is None or offsets == slot_offsets, "loader symbol offsets changed between tracees")
+                linker_identity, slot_offsets = current_identity, offsets
+                task["arm"], task["pending"], task["armedEver"] = addresses, None, True
+                if event["reason"] == "initial-root":
+                    require(pid == root_pid and not initial_arm, "duplicate/nonroot initial arm")
+                    initial_arm = True
+            elif kind == "load-request":
+                verify_loader_request(event, task["arm"], gaps)
+                name = event["filename"]
+                if pid == helper_pid and not name["isNull"] and name["terminated"]:
+                    raw = bytes.fromhex(name["bytesHex"])
+                    for library in RUNTIME_LIBRARIES:
+                        expected_name = native_root + library if library == "libc++_shared.so" else library
+                        if raw == expected_name.encode("utf-8"):
+                            helper_requests.add(library)
+            elif kind == "exec":
+                require(set(event) == {"seq", "kind", "pid", "observed", "path", "argv"},
+                        "invalid exec event fields")
+                path = trace_path(event.get("path"), "observed executable")
+                argv = event.get("argv")
+                require(isinstance(argv, list) and 1 <= len(argv) <= 4096 and
+                        all(isinstance(item, str) and "\x00" not in item for item in argv), "malformed observed exec argv")
+                if task["arm"] is None:
+                    gaps.append(f"PID {pid} exec occurred without prior loader arm")
+                if pid == root_pid:
+                    require(not root_exec and path == expected_driver and
+                            argv == [expected_driver, "--qfli-request", expected_request],
+                            "observed app driver launch differs from exact request")
+                    if helper_pid is None or tasks[helper_pid]["live"]:
+                        gaps.append("primary driver exec preceded completed diagnostic helper")
+                    root_exec = True
+                elif pid == helper_pid:
+                    raise VerifyError("diagnostic resolution helper unexpectedly execed")
+                elif path not in {native_root + name for name in ORIGINALS[:3]}:
+                    unsafe.append(f"Unexpected child executable observed: {path}")
+                task["executable"], task["arm"], task["pending"], task["maps"] = path, None, "exec", []
+                actual_linker |= path == lld
+            elif kind == "map":
+                require(set(event) == {"seq", "kind", "pid", "observed", "file", "address", "length",
+                                       "offset", "protection", "source"}, "invalid map event fields")
+                path = trace_path(event.get("file"), "observed mapping path")
+                address = trace_integer(event.get("address"), "map address")
+                length = trace_integer(event.get("length"), "map length", 1)
+                offset = trace_integer(event.get("offset"), "map offset")
+                protection = trace_integer(event.get("protection"), "map protection", maximum=7)
+                require(address <= UINT64_MAX - length and offset <= UINT64_MAX - length,
+                        "mapping range overflow")
+                source = event.get("source")
+                require(source in {"stopped-initial-root", "stopped-fork-inheritance", "stopped-exec",
+                                   "mmap-syscall-exit", "mprotect-syscall-exit"}, "unknown mapping source")
+                stopped_sources = {"initial-root": "stopped-initial-root", "newborn": "stopped-fork-inheritance",
+                                   "exec": "stopped-exec"}
+                if source.startswith("stopped-"):
+                    require(source == stopped_sources.get(task["pending"]), "map snapshot violates arm/exec lifecycle")
+                elif task["arm"] is None:
+                    gaps.append(f"PID {pid} syscall map occurred before loader arm")
+                task["maps"].append(event)
+                private = private_link_name(path.encode("utf-8", "surrogatepass"), expected_link_paths)
+                basename = path.rsplit("/", 1)[-1]
+                approved_runtime = ((basename in RUNTIME_LIBRARIES - {"libc++_shared.so"} and
+                                     (path.startswith("/system/lib64/") or path.startswith("/apex/"))) or
+                                    path == native_root + "libc++_shared.so")
+                if private or (basename in RUNTIME_LIBRARIES and not approved_runtime):
+                    private_maps.append((pid, path, offset, length))
+                    if task["executable"] != lld or protection != 1:
+                        unsafe.append(f"Private link input mapped outside linker read-only context: {path}")
+                elif approved_runtime and protection == 5:
+                    loaded.add(basename)
+            elif kind == "linker-read":
+                require(set(event) == {"seq", "kind", "pid", "observed", "path", "bytes", "offset", "access"},
+                        "invalid linker-read event fields")
+                path = trace_path(event.get("path"), "linker-read path")
+                length = trace_integer(event.get("bytes"), "linker-read bytes", 1)
+                offset = trace_integer(event.get("offset"), "linker-read offset")
+                require(offset <= UINT64_MAX - length and event.get("access") in ("read", "pread", "mmap"),
+                        "invalid linker-read access/range")
+                require(task["executable"] == lld, "linker-read was not observed in the actual LLD process")
+                if task["arm"] is None:
+                    gaps.append(f"PID {pid} input read occurred before loader rearm")
+                reads.setdefault((pid, path), []).append((offset, offset + length))
+                if path in expected_link_paths:
+                    observed_reads.add(path)
+            elif kind == "exit":
+                require(set(event) == {"seq", "kind", "pid", "observed", "code", "signal"},
+                        "invalid exit event fields")
+                code = trace_integer(event.get("code"), "exit code", maximum=255)
+                signal = trace_integer(event.get("signal"), "exit signal", maximum=127)
+                if task["arm"] is None:
+                    gaps.append(f"PID {pid} exited without a current loader arm")
+                task["live"], task["arm"] = False, None
+                if code != 0 or signal != 0:
+                    gaps.append(f"PID {pid} did not exit successfully")
+                    if pid == root_pid and root_exec:
+                        unsafe.append("actual app-origin driver did not exit successfully")
+                if pid == root_pid:
+                    root_exit = True
             else:
-                allowed = {native_root + "libqfli_clang.so", native_root + "libqfli-ld.lld-.so",
-                           native_root + "libqfli_executor.so"}
-                require(path in allowed, f"unexpected child executable observed: {path}")
-            executable_by_pid[pid] = path
-        elif kind == "map":
-            path = event.get("file")
-            require(isinstance(path, str) and path.startswith("/") and
-                    all(type(event.get(key)) is int for key in ("address", "length", "offset", "protection")) and
-                    event["length"] > 0 and event["offset"] >= 0 and 0 <= event["protection"] <= 7,
-                    "malformed observed map event")
-            if "/libqfli_link_" in path:
-                executable = executable_by_pid.get(pid)
-                if executable != native_root + "libqfli-ld.lld-.so" or event["protection"] & 4:
-                    unsafe.append(f"Private link input mapped outside linker read-only context: {path}")
-            basename = Path(path).name
-            if basename in ("libc.so", "libm.so", "libdl.so", "liblog.so"):
-                if path.startswith("/system/lib64/") or path.startswith("/apex/"):
-                    pass
-                elif executable_by_pid.get(pid) != native_root + "libqfli-ld.lld-.so" or event["protection"] & 4:
-                    unsafe.append(f"Platform library mapped from nonplatform root: {path}")
-            if basename == "libc++_shared.so" and path != native_root + "libc++_shared.so":
-                if executable_by_pid.get(pid) != native_root + "libqfli-ld.lld-.so" or event["protection"] & 4:
-                    unsafe.append(f"C++ runtime mapped from unapproved path: {path}")
-        elif kind == "linker-read":
-            path = event.get("path")
-            require(isinstance(path, str) and path.startswith("/") and
-                    type(event.get("bytes")) is int and event["bytes"] > 0 and
-                    type(event.get("offset")) is int and event["offset"] >= 0 and
-                    event.get("access") in ("read", "pread", "mmap"), "malformed linker-read event")
-            require(executable_by_pid.get(pid) == native_root + "libqfli-ld.lld-.so",
-                    "linker-read was not observed in the actual LLD process")
-            if path in expected_link_paths:
-                observed_reads.add(path)
-        elif kind == "exit":
-            require(type(event.get("code")) is int and type(event.get("signal")) is int and pid not in exited,
-                    "malformed/duplicate process exit")
-            exited.add(pid)
-            if pid == root_pid:
-                if root_exec:
-                    require(event["code"] == 0 and event["signal"] == 0,
-                            "actual app-origin driver did not exit successfully")
-                root_exit = True
-        else:
-            raise VerifyError(f"unknown observed trace event kind: {kind!r}")
-    require(not unsafe, "; ".join(unsafe))
-    complete = (trace.get("complete") is True and incomplete_reason is None and reasons == [] and
-                all(coverage[key] for key in ("exec", "load", "descendants", "reads")) and
-                root_exec and root_exit and bool(observed_reads))
+                raise VerifyError(f"unknown observed trace event kind: {kind!r}")
+        except (VerifyError, KeyError, TypeError, ValueError, OverflowError) as error:
+            problems.append(f"event {sequence}: {error}")
+
+    for pid, path, offset, length in private_maps:
+        if not any(start < offset + length and end > offset for start, end in reads.get((pid, path), [])):
+            gaps.append(f"Private read-only mapping lacks matching LLD input read: {pid}:{path}")
+    if not initial_arm or not root_exec or not root_exit or not actual_linker:
+        gaps.append("initial loader arm, actual driver/LLD exec or root exit missing")
+    if helper_pid is None:
+        gaps.append("diagnostic runtime-resolution child missing")
+    if any(task["live"] or not task["armedEver"] for task in tasks.values()):
+        gaps.append("owned process arm/exit lifecycle is incomplete")
+    if not observed_reads:
+        gaps.append("No original link-input consumption was observed")
+    if helper_requests != RUNTIME_LIBRARIES:
+        gaps.append("Fixed helper loader-entry requests are missing: " + ",".join(sorted(RUNTIME_LIBRARIES - helper_requests)))
+    if loaded != RUNTIME_LIBRARIES:
+        gaps.append("Actual approved runtime executable mappings are missing: " + ",".join(sorted(RUNTIME_LIBRARIES - loaded)))
+    # The probe need not consume every packaged CRT/stub (it does not use -ldl).
+    # Report the positive closure, not an invented requirement to read all five.
+    if observation is not None:
+        observation.update({"observedLinkInputs": sorted(observed_reads), "observedLibraryNames": sorted(loaded),
+                            "gaps": list(dict.fromkeys(gaps)), "unsafe": list(dict.fromkeys(unsafe)),
+                            "observedHelperRequests": sorted(helper_requests),
+                            "findings": problems, "mechanism": TRACE_MECHANISM, "loadScope": TRACE_LOAD_SCOPE})
+    if claimed_complete and not all(coverage.get(key) is True for key in ("exec", "load", "descendants", "reads")):
+        problems.append("complete trace has incomplete coverage flags")
+    if problems or unsafe:
+        raise TraceVerificationError(problems, unsafe)
+    # An arm is emitted only after the native writer validates ELF/symbol bytes
+    # and exact debug-register readback. The host validates its recorded shape,
+    # stable identity, mappings and lifecycle; it cannot re-read device ELF here.
+    complete = (claimed_complete and not reasons and identity_available and not gaps and
+                all(coverage.get(key) is True for key in ("exec", "load", "descendants", "reads")))
     return complete, unsafe
 
 
 def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
                    apk_identity: dict, profiles: dict, instrument: dict | None,
-                   instrumentation_exit: int) -> tuple[list[str], str]:
+                   instrumentation_exit: int, *,
+                   trace_observations: dict | None = None) -> tuple[list[str], str]:
     findings: list[str] = []
     notes: list[str] = []
+    observed_unsafe: list[str] = []
+    if trace_observations is None:
+        trace_observations = {}
 
     def check(condition: bool, message: str) -> None:
         if not condition:
@@ -664,7 +1007,8 @@ def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
           isinstance(device.get("nativeLibraryDir"), str) and device["nativeLibraryDir"].startswith("/"),
           "device ABI/package/native-library facts are invalid")
     uid = device.get("uid", -1)
-    check(uid >= 10000 and 10000 <= uid % 100000 < 20000 and device.get("pid", 0) > 0,
+    check(type(uid) is int and uid >= 10000 and 10000 <= uid % 100000 < 20000 and
+          type(device.get("pid")) is int and device["pid"] > 0,
           "device process is not an ordinary application UID/PID")
     if type(device.get("api")) is int and type(device.get("pageSize")) is int:
         if args.profile == "D1":
@@ -786,7 +1130,11 @@ def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
               isinstance(case.get("expectedOutput"), str) and isinstance(case.get("observedOutput"), str) and
               isinstance(case.get("errors"), list) and all(isinstance(error, str) for error in case["errors"]),
               f"case fields are invalid: {case_id}")
-        paths = expected_case_paths(case)
+        try:
+            paths = expected_case_paths(case)
+        except VerifyError as error:
+            findings.append(f"case {case_id} paths invalid: {error}")
+            paths = {}
         if case.get("status") == "passed":
             check(set(paths) == {"request", "stdout", "stderr", "trace"},
                   f"passing case lacks request/stdout/stderr/trace paths: {case_id}")
@@ -808,7 +1156,9 @@ def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
                       lease.get("abi") == "x86_64" and
                       lease.get("manifestSha256") == receipt.get("inputProfile", {}).get("sha256"),
                       f"case {case_id} request lease mismatch")
-                verify_command(case, device.get("nativeLibraryDir", ""), variant)
+                command = verify_command(case, device.get("nativeLibraryDir", ""), variant)
+                check(request.get("assetsRoot") == command[4].rsplit("/", 1)[0] + "/assets",
+                      f"case {case_id} assetsRoot differs from its private case directory")
             except (VerifyError, OSError, TypeError, AttributeError) as error:
                 request = None
                 findings.append(f"case {case_id} request invalid: {error}")
@@ -843,15 +1193,21 @@ def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
                             expected_links.add(assets_root.rstrip("/") + "/" + row["path"])
                     else:
                         expected_links.add(device.get("nativeLibraryDir", "").rstrip("/") + "/" + row["file"])
-                complete, _ = verify_trace(trace, variant, device, case, expected_links)
+                observation = {}
+                trace_observations[case_id] = observation
+                complete, _ = verify_trace(trace, variant, device, case, expected_links, observation=observation)
                 if not complete:
                     trace_incomplete = True
-                    notes.append(f"{case_id}: trace load coverage unavailable; dlopen-load-events-unavailable")
+                    notes.extend(f"{case_id}: {gap}" for gap in observation.get("gaps", []))
+                    notes.extend(f"{case_id}: native trace reason: {reason}" for reason in trace.get("reasons", []))
                 check(case.get("traceComplete") is complete,
                       f"case {case_id} traceComplete disagrees with complete trace observation")
                 if case.get("status") == "passed":
                     check(complete, f"case {case_id} claims PASS with incomplete native trace")
             except (VerifyError, OSError, TypeError, AttributeError) as error:
+                trace_incomplete = True
+                if isinstance(error, TraceVerificationError):
+                    observed_unsafe.extend(f"{case_id}: {item}" for item in error.unsafe)
                 findings.append(f"case {case_id} trace invalid: {error}")
         elif case.get("status") == "passed":
             findings.append(f"case {case_id} PASS has no trace readback")
@@ -876,6 +1232,10 @@ def verify_receipt(receipt: dict, args: argparse.Namespace, root: Path,
         if not trace_incomplete:
             check(any(item.get("status") != "passed" for item in cases_by_id.values()),
                   "inconclusive receipt contradicts all passing cases")
+    findings.extend(notes)
+    if observed_unsafe:
+        findings.extend(observed_unsafe)
+        return findings, "failed"
     return findings, status
 
 
@@ -939,19 +1299,21 @@ def main() -> int:
         driver_producer = check_producer(profiles["driver"].get("producer"), "APK driver profile")
         require(driver_producer.get("runId") == args.run_id and driver_producer.get("attempt") == args.run_attempt,
                 "APK driver profile run/attempt differs from invocation")
+        trace_observations = {}
         receipt_findings, receipt_status = verify_receipt(receipt, args, root, apk_subject,
                                                          {**profiles, "apkNative": native},
-                                                         result_bundle, args.instrumentation_exit)
+                                                         result_bundle, args.instrumentation_exit,
+                                                         trace_observations=trace_observations)
         findings.extend(receipt_findings)
         summary.update({"apk": apk_identity, "verifiedApkSubject": apk_subject,
                         "instrumentationLog": log_identity, "instrumentationResult": result_bundle,
                         "receipt": receipt, "status": receipt_status,
-                        "findings": findings, "traceCoverageLimit": "dlopen-load-events-unavailable",
+                        "traceObservations": trace_observations,
+                        "findings": findings, "traceCoverage": {"mechanism": TRACE_MECHANISM,
+                                                               "loadScope": TRACE_LOAD_SCOPE},
                         "nextUidVerified": False, "productionEligible": False})
         if receipt_status != "passed":
             summary["status"] = receipt_status if receipt_status in ("failed", "inconclusive") else "inconclusive"
-            if receipt_status == "inconclusive":
-                summary["findings"].append("Current tracer cannot establish complete dlopen/load coverage.")
         if args.instrumentation_exit != 0:
             findings.append(f"instrumentation command exited {args.instrumentation_exit}")
             summary["findings"] = findings
