@@ -240,7 +240,8 @@ class RuntimeOperation implements ReceiverRuntimeHandle {
           (): InteropNativeStopOutcome => ({ runtimeStopped: false, resourcesReleased: false }),
         );
       } catch {
-        this.nativeStop = Promise.resolve({ runtimeStopped: false, resourcesReleased: false });
+        const outcome: InteropNativeStopOutcome = { runtimeStopped: false, resourcesReleased: false };
+        this.nativeStop = Promise.resolve(outcome);
       }
     }
     return this.nativeStop;
