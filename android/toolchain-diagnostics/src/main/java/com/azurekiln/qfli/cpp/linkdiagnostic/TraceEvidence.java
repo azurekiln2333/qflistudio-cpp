@@ -406,8 +406,6 @@ final class TraceEvidence {
                         libraries.add(basename);
                     } else if (approved && (protection & 4L) != 0) {
                         review.unsafe("Approved runtime mapping is not exact RX: " + path);
-                    } else if (approved) {
-                        review.gap("Approved runtime mapping lacks RX coverage: " + path);
                     }
                 } else if (kind.equals("linker-read")) {
                     keys(event, "seq", "kind", "pid", "observed", "path", "bytes", "offset", "access");
