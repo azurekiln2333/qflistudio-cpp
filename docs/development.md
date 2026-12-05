@@ -130,11 +130,14 @@ and API 35 or later with observed 16384-byte pages. ARM64 evidence is static.
 The app launches its own baseline and mapped probes. The runner only reads
 private receipts with `run-as`; shell-origin execution supplies no device proof.
 
-The current native tracer observes syscalls, descendants, executable changes
-and file mappings, but does not establish complete loader observation. It emits
-`coverage.load=false` and `complete=false`. Device verification therefore remains
-inconclusive unless it detects a concrete failure; neither outcome is a Gate D
-pass. Raw trace retention is bounded at 128 MiB and semantic parsing at 32 MiB.
+The v2 diagnostic contract combines syscall observation with hardware entry
+breakpoints for `__loader_dlopen` and `__loader_android_dlopen_ext`. Requests
+record attempted loads. A complete verdict requires actual arming of every
+tracee, matching loader identity and entry bytes, request coverage, executable
+and file-read evidence, and successful bounded cleanup. Missing observations
+remain inconclusive; an observed unsafe operation remains failed. Hosted
+source compilation and helper checks do not establish device acceptance.
+Raw trace retention is bounded at 128 MiB and semantic parsing at 32 MiB.
 An interrupted instrumentation run still retrieves its saved checkpoint and
 evidence, including when the terminal log is empty.
 

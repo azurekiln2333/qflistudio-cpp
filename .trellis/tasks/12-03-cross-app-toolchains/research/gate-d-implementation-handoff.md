@@ -1,9 +1,11 @@
 # Gate D implementation handoff
 
-Gate D is an isolated diagnostic implementation. Its current tracer cannot
-establish complete load coverage. Device evidence must remain inconclusive
-when no explicit failure is observed; a detected unsafe condition or failed
-probe remains failed. No current path may claim a complete device PASS.
+Gate D is an isolated diagnostic implementation. The v2 contract permits
+complete coverage only after actual loader arming and every request, identity,
+lifecycle, mapping, read and cleanup condition passes. Missing observations
+remain inconclusive; a detected unsafe condition or failed probe remains
+failed. The v1 implementation always reported incomplete loader coverage.
+No exact-head hosted v2 device acceptance is recorded in this handoff.
 This handoff establishes no runtime acceptance, Gate N acceptance, Next UID
 proof, candidate promotion, release eligibility or signing authorization.
 
