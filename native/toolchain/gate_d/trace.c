@@ -1,8 +1,7 @@
 /* Gate D only. Ordinary app -> ProcessBuilder -> this PIE -> own tracees.
  * No attach to unrelated processes, root, policy change, JNI, or hidden linker.
- * IMPORTANT: mmap/exec/read observation is not comprehensive dlopen tracing.
- * coverage.load is deliberately false and this implementation never returns a
- * successful Gate D result. Partial observed facts remain useful diagnostics.
+ * Hardware execution breakpoints observe public loader entry requests, not
+ * successful loads. Syscall/maps facts and all observation gaps are retained.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -12,6 +11,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,11 +22,16 @@
 #include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__x86_64__)
+#include <sys/user.h>
+#include "load_observer.h"
+#endif
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
@@ -59,6 +64,7 @@ typedef struct {
     char reasons[MAX_REASONS][160];
     size_t reason_count;
     bool recording, exec_ok, descendants_ok, reads_ok;
+    bool load_ok, load_started, cleanup_ok, complete;
     pid_t root;
     long uid, api, page_size;
     int root_code, root_signal;
@@ -103,7 +109,7 @@ static bool begin_event(trace_writer *w, pid_t pid, const char *kind) {
     if (w->seq >= MAX_EVENTS || position < 0 ||
         (uint64_t)position > MAX_TRACE_BYTES - EVENT_RESERVE_BYTES - FOOTER_RESERVE_BYTES) {
         reason(w, "event-buffer-overflow"); w->recording = false;
-        w->exec_ok = w->descendants_ok = w->reads_ok = false; return false;
+        w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false; return false;
     }
     fprintf(w->file, "%s{\"seq\":%" PRIu64 ",\"kind\":", w->seq == 0 ? "" : ",", w->seq);
     json_string(w->file, kind);
@@ -146,7 +152,9 @@ static int secure_open(const char *path, int flags, bool private_parent) {
 }
 static bool read_link(const char *path, char result[PATH_CAP]) {
     const ssize_t length = readlink(path, result, PATH_CAP - 1u);
-    if (length <= 0 || (size_t)length >= PATH_CAP - 1u) return false;
+    if (length < 0) return false;
+    if (length == 0) { errno = EIO; return false; }
+    if ((size_t)length >= PATH_CAP - 1u) { errno = ENAMETOOLONG; return false; }
     result[length] = '\0'; return true;
 }
 static const char *basename_of(const char *path) {
@@ -230,7 +238,7 @@ static void observe_identity(trace_writer *w, pid_t pid) {
         reason(w, "unsupported-gate-d-device-profile");
 }
 static void begin_trace(trace_writer *w, const options *o) {
-    fputs("{\"schema\":\"gate-d-load-trace/1\",\"diagnosticOnly\":true,\"variant\":", w->file);
+    fputs("{\"schema\":\"gate-d-load-trace/2\",\"diagnosticOnly\":true,\"variant\":", w->file);
     json_string(w->file, o->variant);
     fprintf(w->file, ",\"process\":{\"pid\":%ld,\"uid\":%ld,\"api\":%ld,\"pageSize\":%ld},\"events\":[",
         (long)w->root, w->uid, w->api, w->page_size);
@@ -239,14 +247,22 @@ static bool finish_trace(trace_writer *w) {
     if (w->seq == 0) reason(w, "no-observed-events");
     if (!w->root_exited) reason(w, "driver-exit-unobserved");
     else if (w->root_code != 0 || w->root_signal != 0) reason(w, "driver-exit-nonzero");
-    /* These syscall observations cannot establish a complete dlopen list,
-     * including failed or non-executable loads. Never promote them to one. */
-    reason(w, "dlopen-load-events-unavailable");
-    fprintf(w->file, "],\"coverage\":{\"exec\":%s,\"load\":false,\"descendants\":%s,\"reads\":%s,"
-        "\"mechanism\":\"ptrace-syscall\",\"loadScope\":\"all-file-backed-mappings\"},"
-        "\"complete\":false,\"incompleteReason\":", w->exec_ok ? "true" : "false",
-        w->descendants_ok ? "true" : "false", w->reads_ok ? "true" : "false");
-    json_string(w->file, w->reasons[0]);
+    const bool load = w->load_started && w->load_ok;
+    if (!load) reason(w, "loader-entry-coverage-incomplete");
+    if (!w->cleanup_ok) reason(w, "trace-cleanup-incomplete");
+    if (!w->exec_ok || !w->descendants_ok || !w->reads_ok || !w->recording)
+        reason(w, "trace-coverage-incomplete");
+    w->complete = load && w->exec_ok && w->descendants_ok && w->reads_ok &&
+        w->cleanup_ok && w->recording && w->root_exited && w->root_code == 0 &&
+        w->root_signal == 0 && w->reason_count == 0;
+    fprintf(w->file, "],\"coverage\":{\"exec\":%s,\"load\":%s,\"descendants\":%s,\"reads\":%s,"
+        "\"mechanism\":\"ptrace-syscall+hardware-loader-entry\","
+        "\"loadScope\":\"__loader_dlopen+__loader_android_dlopen_ext\"},"
+        "\"complete\":%s,\"incompleteReason\":", w->exec_ok ? "true" : "false",
+        load ? "true" : "false", w->descendants_ok ? "true" : "false",
+        w->reads_ok ? "true" : "false", w->complete ? "true" : "false");
+    if (w->complete) fputs("null", w->file);
+    else json_string(w->file, w->reasons[0]);
     fputs(",\"reasons\":[", w->file);
     for (size_t i = 0; i < w->reason_count; ++i) {
         if (i != 0) fputc(',', w->file);
@@ -287,6 +303,9 @@ typedef struct {
     char fd_path[PATH_CAP];
     int64_t offset;
     bool regular_fd, linker;
+    gate_d_linker loader;
+    uint64_t loader_slots[2], last_loader_pc;
+    bool loader_armed, loader_trap_pending;
 } task;
 static task tasks[MAX_TASKS];
 static bool primary_exec_seen;
@@ -317,7 +336,310 @@ static bool any_active(void) {
 }
 static bool get_registers(pid_t pid, registers64 *r) {
     struct iovec data = {r, sizeof(*r)};
-    return ptrace(PTRACE_GETREGSET, pid, (void *)(uintptr_t)NT_PRSTATUS, &data) == 0 && data.iov_len == sizeof(*r);
+    if (ptrace(PTRACE_GETREGSET, pid, (void *)(uintptr_t)NT_PRSTATUS, &data) != 0) return false;
+    if (data.iov_len != sizeof(*r)) { errno = EIO; return false; }
+    return true;
+}
+static bool set_registers(pid_t pid, const registers64 *r) {
+    struct iovec data = {(void *)r, sizeof(*r)};
+    return ptrace(PTRACE_SETREGSET, pid, (void *)(uintptr_t)NT_PRSTATUS, &data) == 0;
+}
+#define LOADER_DR7 UINT64_C(5) /* Local execute slots 0 and 1, length one. */
+#define DEBUG_STATUS_MASK UINT64_C(0xe00f)
+#define X86_RESUME_FLAG (UINT64_C(1) << 16u)
+#define LOADER_FILENAME_CAP 4096u
+static const char *const loader_entrypoints[2] = {
+    "__loader_dlopen", "__loader_android_dlopen_ext"
+};
+static void load_error(trace_writer *w, const char *text) {
+    w->load_ok = false; reason(w, text);
+}
+static void load_errno(trace_writer *w, const char *operation, int error) {
+    w->load_ok = false; errno_reason(w, operation, error);
+}
+static bool read_debug(pid_t pid, unsigned slot, uint64_t *value) {
+    const size_t offset = offsetof(struct user, u_debugreg) + slot * sizeof(uint64_t);
+    errno = 0;
+    const long result = ptrace(PTRACE_PEEKUSER, pid, (void *)(uintptr_t)offset, NULL);
+    if (result == -1 && errno != 0) return false;
+    *value = (uint64_t)(unsigned long)result; return true;
+}
+static bool write_debug(pid_t pid, unsigned slot, uint64_t value) {
+    const size_t offset = offsetof(struct user, u_debugreg) + slot * sizeof(uint64_t);
+    return ptrace(PTRACE_POKEUSER, pid, (void *)(uintptr_t)offset,
+        (void *)(uintptr_t)value) == 0;
+}
+static bool debug_slots_match(trace_writer *w, task *t) {
+    uint64_t slot0, slot1, control;
+    if (!read_debug(t->pid, 0u, &slot0) || !read_debug(t->pid, 1u, &slot1) ||
+        !read_debug(t->pid, 7u, &control)) {
+        load_errno(w, "loader-debug-register-read", errno); return false;
+    }
+    if (slot0 != t->loader_slots[0] || slot1 != t->loader_slots[1] || control != LOADER_DR7) {
+        load_error(w, "loader-debug-register-readback-mismatch"); return false;
+    }
+    return true;
+}
+static bool clear_debug_status(trace_writer *w, task *t) {
+    uint64_t status;
+    if (!write_debug(t->pid, 6u, 0) || !read_debug(t->pid, 6u, &status)) {
+        load_errno(w, "loader-debug-status-clear", errno); return false;
+    }
+    if ((status & DEBUG_STATUS_MASK) != 0) {
+        load_error(w, "loader-debug-status-not-cleared"); return false;
+    }
+    return true;
+}
+static void emit_loader_arm(trace_writer *w, task *t, const char *source) {
+    if (!begin_event(w, t->pid, "loader-arm")) return;
+    fputs(",\"reason\":", w->file); json_string(w->file, source);
+    fputs(",\"linker\":{\"path\":", w->file); json_string(w->file, t->loader.path);
+    fprintf(w->file, ",\"loadBias\":%" PRIu64 ",\"size\":%" PRIu64
+        ",\"inode\":%" PRIu64 ",\"deviceMajor\":%" PRIu32 ",\"deviceMinor\":%" PRIu32,
+        t->loader.load_bias, t->loader.size, t->loader.inode,
+        t->loader.device_major, t->loader.device_minor);
+    fputs(",\"buildId\":", w->file); json_string(w->file, t->loader.build_id);
+    fputs(",\"sha256\":", w->file); json_string(w->file, t->loader.sha256);
+    fputs("},\"slots\":[", w->file);
+    for (unsigned i = 0; i < 2u; ++i) {
+        fprintf(w->file, "%s{\"slot\":%u,\"entrypoint\":", i == 0 ? "" : ",", i);
+        json_string(w->file, loader_entrypoints[i]);
+        fprintf(w->file, ",\"address\":%" PRIu64 "}", t->loader_slots[i]);
+    }
+    fprintf(w->file, "],\"dr7\":%" PRIu64, LOADER_DR7); end_event(w);
+}
+static bool arm_loader(trace_writer *w, task *t, const char *source) {
+    t->loader_armed = false; t->loader_trap_pending = false;
+    memset(&t->loader, 0, sizeof(t->loader));
+    t->loader_slots[0] = t->loader_slots[1] = 0;
+    /* A failed re-resolution must not leave inherited or pre-exec addresses
+     * enabled. The tracee stays stopped throughout resolution/installation. */
+    if (!write_debug(t->pid, 7u, 0)) {
+        load_errno(w, "loader-debug-register-disable", errno); return false;
+    }
+    char error[160] = {0};
+    if (!gate_d_resolve_linker(t->pid, &t->loader, error)) {
+        error[sizeof(error) - 1u] = '\0';
+        load_error(w, "loader-resolver-failed");
+        if (error[0] != '\0') reason(w, error);
+        return false;
+    }
+    t->loader_slots[0] = t->loader.addresses[0];
+    t->loader_slots[1] = t->loader.addresses[1];
+    if (t->loader_slots[0] == 0 || t->loader_slots[1] == 0 ||
+        t->loader_slots[0] == t->loader_slots[1]) {
+        load_error(w, "loader-entry-addresses-invalid"); return false;
+    }
+    /* No half-installed pair can be treated as coverage. All accesses are
+     * to this stopped, owned x86_64 tracee. */
+    if (!write_debug(t->pid, 0u, t->loader_slots[0]) ||
+        !write_debug(t->pid, 1u, t->loader_slots[1])) {
+        load_errno(w, "loader-debug-register-install", errno); return false;
+    }
+    if (!clear_debug_status(w, t)) return false;
+    if (!write_debug(t->pid, 7u, LOADER_DR7)) {
+        load_errno(w, "loader-debug-register-enable", errno); return false;
+    }
+    if (!debug_slots_match(w, t)) return false;
+    t->loader_armed = true;
+    emit_loader_arm(w, t, source); return true;
+}
+/* PEEKDATA is word-sized. Align each access, preserve bytes exactly, and
+ * stop at the first NUL without interpreting tracee data as local text. */
+static bool peek_bytes(pid_t pid, uint64_t address, void *destination, size_t length, int *error) {
+    unsigned char *out = destination;
+    if (length != 0 && address > UINT64_MAX - (length - 1u)) { *error = EOVERFLOW; return false; }
+    size_t done = 0;
+    while (done < length) {
+        const uint64_t cursor = address + done;
+        const uint64_t aligned = cursor & ~((uint64_t)sizeof(long) - 1u);
+        const size_t skip = (size_t)(cursor - aligned);
+        errno = 0;
+        const long word = ptrace(PTRACE_PEEKDATA, pid, (void *)(uintptr_t)aligned, NULL);
+        if (word == -1 && errno != 0) { *error = errno; return false; }
+        size_t count = sizeof(word) - skip;
+        if (count > length - done) count = length - done;
+        memcpy(out + done, (const unsigned char *)&word + skip, count);
+        done += count;
+    }
+    return true;
+}
+static void observation_error(trace_writer *w, char error[160], const char *operation, int number) {
+    if (number != 0) (void)snprintf(error, 160u, "%s:errno=%d", operation, number);
+    else (void)snprintf(error, 160u, "%s", operation);
+    load_error(w, error);
+}
+static void nullable_error(FILE *file, const char *error) {
+    if (error[0] == '\0') fputs("null", file);
+    else json_string(file, error);
+}
+static void bytes_hex(FILE *file, const unsigned char *bytes, size_t length) {
+    static const char digits[] = "0123456789abcdef";
+    fputc('"', file);
+    for (size_t i = 0; i < length; ++i) {
+        fputc(digits[bytes[i] >> 4u], file); fputc(digits[bytes[i] & 15u], file);
+    }
+    fputc('"', file);
+}
+typedef struct {
+    unsigned char bytes[LOADER_FILENAME_CAP];
+    size_t length;
+    bool terminated;
+    char error[160];
+} loader_filename;
+static void observe_filename(trace_writer *w, task *t, uint64_t pointer, loader_filename *name) {
+    memset(name, 0, sizeof(*name));
+    if (pointer == 0) return; /* dlopen(NULL) is a real request, not a read gap. */
+    while (name->length < sizeof(name->bytes)) {
+        if (pointer > UINT64_MAX - name->length) {
+            observation_error(w, name->error, "loader-filename-read", EOVERFLOW); return;
+        }
+        const uint64_t address = pointer + name->length;
+        size_t count = sizeof(long) - (size_t)(address & (sizeof(long) - 1u));
+        if (count > sizeof(name->bytes) - name->length) count = sizeof(name->bytes) - name->length;
+        unsigned char word[sizeof(long)]; int error = 0;
+        if (!peek_bytes(t->pid, address, word, count, &error)) {
+            observation_error(w, name->error, "loader-filename-read", error); return;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (word[i] == 0) { name->terminated = true; return; }
+            name->bytes[name->length++] = word[i];
+        }
+    }
+    observation_error(w, name->error, "loader-filename-unterminated", 0);
+}
+#define ANDROID_DLEXT_USE_LIBRARY_FD UINT64_C(0x10)
+#define ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET UINT64_C(0x20)
+typedef struct {
+    uint64_t pointer, flags;
+    int32_t library_fd;
+    int64_t offset;
+    bool flags_seen, fd_seen, offset_seen, path_seen, identity_seen;
+    char path[PATH_CAP];
+    uint64_t inode;
+    uint32_t device_major, device_minor;
+    char flags_error[160], fd_error[160], identity_error[160], offset_error[160];
+} loader_extinfo;
+static bool extinfo_bytes(trace_writer *w, task *t, uint64_t pointer, uint64_t offset,
+                          void *out, size_t length, char error[160], const char *operation) {
+    int number = 0;
+    if (pointer > UINT64_MAX - offset) number = EOVERFLOW;
+    else if (peek_bytes(t->pid, pointer + offset, out, length, &number)) return true;
+    observation_error(w, error, operation, number); return false;
+}
+static void observe_extinfo(trace_writer *w, task *t, uint64_t pointer, loader_extinfo *info) {
+    memset(info, 0, sizeof(*info)); info->pointer = pointer;
+    if (pointer == 0) return;
+    /* Public android_dlextinfo ABI on x86_64: flags +0, library_fd +28,
+     * library_fd_offset +32. Do not dereference fields that flags do not use. */
+    info->flags_seen = extinfo_bytes(w, t, pointer, 0, &info->flags, sizeof(info->flags),
+        info->flags_error, "loader-extinfo-flags-read");
+    if (!info->flags_seen) return;
+    if ((info->flags & ANDROID_DLEXT_USE_LIBRARY_FD) != 0) {
+        info->fd_seen = extinfo_bytes(w, t, pointer, 28u, &info->library_fd, sizeof(info->library_fd),
+            info->fd_error, "loader-extinfo-library-fd-read");
+        if (info->fd_seen) {
+            char link[80];
+            (void)snprintf(link, sizeof(link), "/proc/%ld/fd/%" PRId32, (long)t->pid, info->library_fd);
+            struct stat status;
+            if (stat(link, &status) == 0) {
+                info->identity_seen = true; info->inode = (uint64_t)status.st_ino;
+                info->device_major = (uint32_t)major(status.st_dev);
+                info->device_minor = (uint32_t)minor(status.st_dev);
+            } else observation_error(w, info->identity_error, "loader-extinfo-library-fd-stat", errno);
+            info->path_seen = read_link(link, info->path);
+            if (!info->path_seen) {
+                observation_error(w, info->identity_error, "loader-extinfo-library-fd-path", errno);
+            }
+        }
+    }
+    if ((info->flags & ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET) != 0)
+        info->offset_seen = extinfo_bytes(w, t, pointer, 32u, &info->offset, sizeof(info->offset),
+            info->offset_error, "loader-extinfo-library-fd-offset-read");
+}
+static void emit_extinfo(FILE *file, const loader_extinfo *info) {
+    fprintf(file, "{\"pointer\":%" PRIu64 ",\"isNull\":%s,\"flags\":", info->pointer,
+        info->pointer == 0 ? "true" : "false");
+    if (info->flags_seen) fprintf(file, "%" PRIu64, info->flags); else fputs("null", file);
+    fputs(",\"flagsReadError\":", file); nullable_error(file, info->flags_error);
+    fputs(",\"libraryFd\":", file);
+    if (info->fd_seen) fprintf(file, "%" PRId32, info->library_fd); else fputs("null", file);
+    fputs(",\"libraryFdReadError\":", file); nullable_error(file, info->fd_error);
+    fputs(",\"libraryFdPath\":", file);
+    if (info->path_seen) json_string(file, info->path); else fputs("null", file);
+    fputs(",\"libraryFdDeviceMajor\":", file);
+    if (info->identity_seen) fprintf(file, "%" PRIu32, info->device_major); else fputs("null", file);
+    fputs(",\"libraryFdDeviceMinor\":", file);
+    if (info->identity_seen) fprintf(file, "%" PRIu32, info->device_minor); else fputs("null", file);
+    fputs(",\"libraryFdInode\":", file);
+    if (info->identity_seen) fprintf(file, "%" PRIu64, info->inode); else fputs("null", file);
+    fputs(",\"libraryFdIdentityError\":", file); nullable_error(file, info->identity_error);
+    fputs(",\"libraryFdOffset\":", file);
+    if (info->offset_seen) fprintf(file, "%" PRId64, info->offset); else fputs("null", file);
+    fputs(",\"libraryFdOffsetReadError\":", file); nullable_error(file, info->offset_error);
+    fputc('}', file);
+}
+static void observe_load_request(trace_writer *w, task *t, unsigned slot, const registers64 *r) {
+    loader_filename name; observe_filename(w, t, r->rdi, &name);
+    loader_extinfo info;
+    if (slot == 1u) observe_extinfo(w, t, r->rdx, &info);
+    if (!begin_event(w, t->pid, "load-request")) return;
+    fputs(",\"entrypoint\":", w->file); json_string(w->file, loader_entrypoints[slot]);
+    fprintf(w->file, ",\"pc\":%" PRIu64 ",\"filename\":{\"pointer\":%" PRIu64
+        ",\"isNull\":%s,\"terminated\":%s,\"bytesHex\":", r->rip, r->rdi,
+        r->rdi == 0 ? "true" : "false", name.terminated ? "true" : "false");
+    bytes_hex(w->file, name.bytes, name.length);
+    fputs(",\"readError\":", w->file); nullable_error(w->file, name.error);
+    fprintf(w->file, "},\"flags\":%" PRIu32 ",\"caller\":%" PRIu64
+        ",\"callerReadError\":null,\"extinfo\":", (uint32_t)r->rsi, slot == 0u ? r->rdx : r->rcx);
+    if (slot == 1u) emit_extinfo(w->file, &info); else fputs("null", w->file);
+    end_event(w);
+}
+#ifndef TRAP_HWBKPT
+#define TRAP_HWBKPT 4
+#endif
+/* Return true only for our execution breakpoint. All other SIGTRAP values
+ * are delivered unchanged. A failed observer is sticky for the whole trace. */
+static bool observe_loader_trap(trace_writer *w, task *t) {
+    siginfo_t information;
+    if (ptrace(PTRACE_GETSIGINFO, t->pid, NULL, &information) != 0) {
+        load_errno(w, "loader-trap-siginfo", errno); return false;
+    }
+    if (information.si_signo != SIGTRAP || information.si_code != TRAP_HWBKPT) return false;
+    uint64_t status; registers64 r;
+    if (!read_debug(t->pid, 6u, &status) || !get_registers(t->pid, &r)) {
+        load_errno(w, "loader-trap-registers", errno); return false;
+    }
+    unsigned slot;
+    if (t->loader_armed && (status & DEBUG_STATUS_MASK) == 1u && r.rip == t->loader_slots[0]) slot = 0;
+    else if (t->loader_armed && (status & DEBUG_STATUS_MASK) == 2u && r.rip == t->loader_slots[1]) slot = 1;
+    else { load_error(w, "unowned-hardware-trap"); return false; }
+    const bool slots_match = debug_slots_match(w, t);
+    if (t->loader_trap_pending && t->last_loader_pc == r.rip) {
+        load_error(w, "loader-trap-repeated-after-failure");
+        (void)kill(t->pid, SIGKILL); return true;
+    }
+    t->loader_trap_pending = true; t->last_loader_pc = r.rip;
+    observe_load_request(w, t, slot, &r);
+    if (!slots_match) t->loader_armed = false;
+    /* RF suppresses only the next instruction's execution breakpoint. Do not
+     * disable DR7 or change t->in_call: no syscall stop occurred here. Failed
+     * handling remains incomplete and may not inject our SIGTRAP into the app.
+     * A repeated unresolved trap terminates only this owned diagnostic tracee. */
+    r.eflags |= X86_RESUME_FLAG;
+    if (!set_registers(t->pid, &r)) {
+        load_errno(w, "loader-trap-set-resume-flag", errno); return true;
+    }
+    registers64 check;
+    if (!get_registers(t->pid, &check)) {
+        load_errno(w, "loader-trap-resume-readback", errno); return true;
+    }
+    if (check.rip != r.rip || (check.eflags & X86_RESUME_FLAG) == 0) {
+        load_error(w, "loader-trap-resume-flag-mismatch"); return true;
+    }
+    if (!clear_debug_status(w, t)) return true;
+    t->loader_trap_pending = false;
+    return true;
 }
 static bool observe_exec(trace_writer *w, task *t) {
     char path[PATH_CAP], link[80], args[ARGV_CAP];
@@ -458,9 +780,10 @@ static void observe_call_exit(trace_writer *w, task *t, const registers64 *r) {
     }
 }
 static bool resume_task(trace_writer *w, task *t, int number) {
+    if (!t->loader_armed) load_error(w, "tracee-resumed-without-loader-observer");
     if (ptrace(PTRACE_SYSCALL, t->pid, NULL, (void *)(intptr_t)number) == 0) return true;
     errno_reason(w, "ptrace-syscall-resume", errno);
-    w->exec_ok = w->descendants_ok = w->reads_ok = false; return false;
+    w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false; return false;
 }
 static void kill_known(void) {
     for (size_t i = 0; i < MAX_TASKS; ++i) if (tasks[i].active) (void)kill(tasks[i].pid, SIGKILL);
@@ -474,13 +797,18 @@ static void observe_tree(trace_writer *w, const options *o, int64_t started) {
         errno_reason(w, "ptrace-setoptions", errno); (void)kill(w->root, SIGKILL); return;
     }
     w->exec_ok = w->descendants_ok = w->reads_ok = true;
+    w->load_started = w->load_ok = true;
+    /* The stopped root is still this wrapper. Its diagnostic child calls
+     * dlopen before the driver's exec, so coverage must start right here. */
+    if (!snapshot_maps(w, root->pid, "stopped-initial-root")) reason(w, "initial-root-maps-unavailable");
+    (void)arm_loader(w, root, "initial-root");
     (void)resume_task(w, root, 0);
     int64_t cleanup_deadline = -1;
     while (any_active()) {
         const int64_t now = now_ms();
         if (cleanup_deadline < 0 && (cancelled || now < 0 || started < 0 || now - started >= o->timeout_ms)) {
             reason(w, cancelled ? "wrapper-cancelled" : "trace-timeout");
-            w->exec_ok = w->descendants_ok = w->reads_ok = false;
+            w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false;
             kill_known(); cleanup_deadline = now >= 0 ? now + 2000 : 0;
         }
         if (cleanup_deadline >= 0 && (now < 0 || now >= cleanup_deadline)) {
@@ -491,27 +819,41 @@ static void observe_tree(trace_writer *w, const options *o, int64_t started) {
         if (pid < 0 && errno == EINTR) continue;
         if (pid < 0) {
             errno_reason(w, "trace-wait", errno);
-            w->exec_ok = w->descendants_ok = w->reads_ok = false; kill_known(); break;
+            w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false; kill_known(); break;
         }
         task *t = find_task(pid);
         if (t == NULL) {
-            reason(w, "unregistered-descendant-stop"); w->descendants_ok = false;
+            reason(w, "unregistered-descendant-stop"); w->descendants_ok = w->load_ok = false;
             t = add_task(pid, 0, true);
             if (t == NULL) { (void)kill(pid, SIGKILL); reason(w, "task-buffer-overflow"); continue; }
         }
         if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            if (!t->loader_armed) load_error(w, "tracee-exited-without-loader-observer");
             emit_exit(w, pid, status); t->active = false; continue;
         }
-        if (!WIFSTOPPED(status)) { reason(w, "unknown-wait-status"); continue; }
+        if (!WIFSTOPPED(status)) { reason(w, "unknown-wait-status"); w->load_ok = false; continue; }
         const int signal_number = WSTOPSIG(status);
         const unsigned event = (unsigned)status >> 16u;
+        if (t->newborn) {
+            /* Fork/clone debug state inheritance is not a coverage receipt.
+             * Re-resolve and install/read back while the child is stopped. */
+            t->newborn = false; t->in_call = false;
+            if (ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)(uintptr_t)mask) != 0) {
+                errno_reason(w, "ptrace-newborn-setoptions", errno);
+                w->descendants_ok = w->load_ok = false;
+            }
+            if (!snapshot_maps(w, pid, "stopped-fork-inheritance")) reason(w, "fork-inherited-maps-unavailable");
+            (void)arm_loader(w, t, "newborn");
+            if (signal_number == SIGSTOP && event == 0) { (void)resume_task(w, t, 0); continue; }
+            reason(w, "newborn-initial-stop-unexpected"); w->descendants_ok = w->load_ok = false;
+        }
         if (event == PTRACE_EVENT_FORK || event == PTRACE_EVENT_VFORK || event == PTRACE_EVENT_CLONE) {
             unsigned long child = 0;
             if (ptrace(PTRACE_GETEVENTMSG, pid, NULL, &child) != 0 || child == 0 || child > INT_MAX) {
-                errno_reason(w, "ptrace-child-event", errno); w->descendants_ok = false;
+                errno_reason(w, "ptrace-child-event", errno); w->descendants_ok = w->load_ok = false;
             } else {
                 task *descendant = add_task((pid_t)child, pid, true);
-                if (descendant == NULL) { reason(w, "task-buffer-overflow"); w->descendants_ok = false; (void)kill((pid_t)child, SIGKILL); }
+                if (descendant == NULL) { reason(w, "task-buffer-overflow"); w->descendants_ok = w->load_ok = false; (void)kill((pid_t)child, SIGKILL); }
                 else {
                     descendant->linker = t->linker;
                     const bool resolution = pid == w->root && !primary_exec_seen && resolution_child == 0;
@@ -521,7 +863,8 @@ static void observe_tree(trace_writer *w, const options *o, int64_t started) {
                         json_string(w->file, resolution ? "diagnostic-resolution" : "fixture-descendant"); end_event(w);
                     }
                     if (event == PTRACE_EVENT_CLONE) {
-                        w->reads_ok = false; reason(w, "shared-fd-concurrency-not-serialized");
+                        w->reads_ok = w->load_ok = false;
+                        reason(w, "shared-fd-concurrency-not-serialized");
                     }
                 }
             }
@@ -530,7 +873,7 @@ static void observe_tree(trace_writer *w, const options *o, int64_t started) {
         if (event == PTRACE_EVENT_EXEC) {
             unsigned long previous = 0;
             if (ptrace(PTRACE_GETEVENTMSG, pid, NULL, &previous) != 0 || (previous != 0 && previous != (unsigned long)pid)) {
-                w->descendants_ok = false; reason(w, "exec-thread-identity-change");
+                w->descendants_ok = w->load_ok = false; reason(w, "exec-thread-identity-change");
                 t->syscalls_ok = false; w->reads_ok = false;
                 if (previous > 0 && previous <= INT_MAX && previous != (unsigned long)pid) {
                     task *former = find_task((pid_t)previous);
@@ -539,16 +882,15 @@ static void observe_tree(trace_writer *w, const options *o, int64_t started) {
             }
             if (!observe_exec(w, t)) { w->exec_ok = false; reason(w, "exec-path-or-argv-unavailable"); }
             if (!snapshot_maps(w, pid, "stopped-exec")) reason(w, "initial-exec-maps-unavailable");
+            (void)arm_loader(w, t, "exec");
             (void)resume_task(w, t, 0); continue;
         }
         if (event == PTRACE_EVENT_EXIT) { (void)resume_task(w, t, 0); continue; }
         if (event != 0) {
-            reason(w, "unsupported-ptrace-event"); w->exec_ok = w->descendants_ok = w->reads_ok = false;
+            reason(w, "unsupported-ptrace-event"); w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false;
             (void)resume_task(w, t, 0); continue;
         }
-        if (t->newborn && signal_number == SIGSTOP) {
-            t->newborn = false; t->in_call = false;
-            if (!snapshot_maps(w, pid, "stopped-fork-inheritance")) reason(w, "fork-inherited-maps-unavailable");
+        if (signal_number == SIGTRAP && observe_loader_trap(w, t)) {
             (void)resume_task(w, t, 0); continue;
         }
         if (signal_number == (SIGTRAP | 0x80)) {
@@ -627,7 +969,14 @@ static void cleanup_owned(trace_writer *w) {
     for (unsigned turn = 0; turn < 2000u; ++turn) {
         int status = 0;
         const pid_t pid = waitpid(-1, &status, WNOHANG | __WALL);
-        if (pid < 0 && errno == ECHILD) return;
+        if (pid < 0 && errno == ECHILD) {
+#if defined(__x86_64__)
+            if (any_active()) {
+                reason(w, "tracee-exit-unobserved"); w->descendants_ok = w->load_ok = false;
+            }
+#endif
+            w->cleanup_ok = true; return;
+        }
         if (pid < 0 && errno != EINTR) {
             errno_reason(w, "cleanup-wait", errno); break;
         }
@@ -636,9 +985,13 @@ static void cleanup_owned(trace_writer *w) {
                 emit_exit(w, pid, status);
 #if defined(__x86_64__)
                 task *t = find_task(pid);
-                if (t != NULL) t->active = false;
+                if (t != NULL) {
+                    if (!t->loader_armed) load_error(w, "tracee-exited-without-loader-observer");
+                    t->active = false;
+                } else load_error(w, "cleanup-unregistered-tracee");
 #endif
             } else if (WIFSTOPPED(status)) {
+                reason(w, "tracee-required-forced-cleanup"); w->descendants_ok = w->load_ok = false;
                 (void)kill(pid, SIGKILL);
                 (void)ptrace(PTRACE_CONT, pid, NULL, (void *)(intptr_t)SIGKILL);
             }
@@ -648,7 +1001,7 @@ static void cleanup_owned(trace_writer *w) {
         if (pid <= 0) pause_briefly();
     }
     reason(w, "trace-cleanup-incomplete");
-    w->exec_ok = w->descendants_ok = w->reads_ok = false;
+    w->exec_ok = w->descendants_ok = w->reads_ok = w->load_ok = false;
 }
 static bool regular_owned_request(const options *o) {
     const int fd = secure_open(o->request, O_RDONLY, true);
@@ -674,7 +1027,6 @@ int main(int argc, char **argv) {
     const int trace_fd = secure_open(o.trace, O_WRONLY | O_CREAT | O_EXCL, true);
     if (trace_fd < 0) { fputs("Gate D: fresh private trace unavailable\n", stderr); return 2; }
     trace_writer writer = {.file = fdopen(trace_fd, "w"), .recording = true,
-        .reasons = {"dlopen-load-events-unavailable"}, .reason_count = 1u,
         .uid = -1, .api = read_api(), .page_size = 0, .root_code = 125};
     if (writer.file == NULL) { close(trace_fd); return 2; }
     const int out = secure_open(o.out, O_WRONLY | O_CREAT | O_EXCL, true);
@@ -785,5 +1137,11 @@ int main(int argc, char **argv) {
     else (void)kill(writer.root, SIGKILL);
 #endif
     cleanup_owned(&writer);
-    return finish_trace(&writer) ? 3 : 4;
+    const int64_t finished_at = now_ms();
+    if (cancelled || finished_at < 0 || started < 0 || finished_at - started >= o.timeout_ms) {
+        reason(&writer, cancelled ? "wrapper-cancelled" : "trace-timeout");
+        writer.exec_ok = writer.descendants_ok = writer.reads_ok = writer.load_ok = false;
+    }
+    if (!finish_trace(&writer)) return 4;
+    return writer.complete ? 0 : 3;
 }

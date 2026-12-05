@@ -37,6 +37,7 @@ for abi in arm64-v8a x86_64; do
   "$cc" "${common[@]}" "$mapped_source" "${sources[@]}" "$here/mapping.c" \
     -Wl,--wrap=qfli_driver_open_relative -ldl \
     -o "$out/$abi/libqfli_gate_d_mapped.so"
-  "$cc" "${common[@]}" "$here/trace.c" -ldl \
+  "$cc" "${common[@]}" "$here/trace.c" "$here/load_observer.c" \
+    "$src/android-toolchain-driver-sha256.c" -ldl \
     -o "$out/$abi/libqfli_gate_d_trace.so"
 done
