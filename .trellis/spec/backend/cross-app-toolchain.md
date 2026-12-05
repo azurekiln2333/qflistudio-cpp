@@ -119,6 +119,19 @@ WNOHANG reaping and propagate incomplete cleanup.
   merge checkout, native producer jobs and referenced reusable workflow must
   agree. Acquire only the exact artifact IDs reported by successful producer
   upload steps in the current attempt. Verify digest, length and inventory.
+- Isolate the native upload action transaction within its successful step.
+  Second-resolution API timestamps can overlap the following diagnostics
+  upload; its digest must not enter native artifact authentication. Preserve
+  the requirement for exactly one matching finalized artifact and digest.
+- Fetch each exact GitHub endpoint with explicit `gh api --method GET`.
+  Permit at most three attempts for recognized transport, HTTP 429 or 5xx
+  failures, sharing one 300-second monotonic budget and 1/2-second backoffs.
+  Check stdout and stderr caps on running and exited children. Reap each
+  child and rewind/truncate both files before retrying. Auth, validation,
+  unknown errors and cap failures do not retry. Emit only fixed categories,
+  numeric status, exit code and attempt count; never signed URLs or stderr.
+  Hosted tests must prove partial responses are replaced before the actual
+  artifact authenticator consumes them, and preserve deadline/cap failures.
 - Retain original resource ZIP/profile bytes. Each ABI packages four original
   native files, five byte-preserved CRT/stub inputs and three diagnostic PIEs.
   The baseline remains `libqfli_toolchain.so`; only the mapped variant accepts

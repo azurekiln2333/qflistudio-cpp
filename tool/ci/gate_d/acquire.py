@@ -50,25 +50,136 @@ def sha(value: object, label: str) -> str:
     return value
 
 
+def classify_gh_failure(raw: bytes) -> tuple[bool, str, int | None]:
+    """Return only allowlisted diagnostics; never return gh's URLs or stderr."""
+    # Classification itself is bounded independently of the existing stderr
+    # file cap. An unrecognized/truncated diagnostic fails without a retry.
+    if len(raw) > 65536:
+        return False, "diagnostic-truncated", None
+    text = raw.lower()
+    statuses = [int(match) for match in re.findall(rb"\bhttp(?:/[0-9]+(?:\.[0-9]+)?)?[ \t]+([1-5][0-9]{2})\b", text)]
+    status = statuses[-1] if statuses else None
+    permanent = [value for value in statuses if 400 <= value < 500 and value != 429]
+    if permanent:
+        return False, "http-permanent", permanent[-1]
+    if any(marker in text for marker in (b"response too large", b"payload too large", b"request entity too large",
+                                        b"response exceeded byte cap", b"maximum response size", b"response size limit")):
+        return False, "response-size", status
+    if any(marker in text for marker in (b"bad credentials", b"requires authentication", b"authentication required",
+                                        b"authentication failed", b"invalid token", b"token expired", b"unauthorized",
+                                        b"forbidden", b"permission denied", b"gh auth login", b"not logged in",
+                                        b"not logged into", b"validation", b"invalid request", b"unknown flag",
+                                        b"certificate signed by unknown authority", b"certificate verify failed",
+                                        b"failed to verify certificate", b"certificate has expired")):
+        return False, "auth-validation-or-certificate", status
+    if status is not None:
+        return (True, "http-transient", status) if status == 429 or status >= 500 else (False, "http-permanent", status)
+    categories = (
+        ("transport-reset", (b"connection reset by peer", b"http2: client connection lost",
+                             b"server closed idle connection")),
+        ("transport-timeout", (b"i/o timeout", b"tls handshake timeout", b"connection timed out",
+                               b"context deadline exceeded")),
+        ("transport-dns-temporary", (b"temporary failure in name resolution", b"server misbehaving")),
+        ("transport-refused", (b"connection refused",)),
+        ("transport-http2", (b"http2: server sent goaway", b"http2: stream error")),
+    )
+    for category, markers in categories:
+        if any(marker in text for marker in markers):
+            return True, category, None
+    if re.search(rb"(?:^|:[ \t]+)(?:unexpected )?eof(?:\r?\n|$)", text):
+        return True, "transport-eof", None
+    return False, "unclassified", None
+
+
+def gh_failure(category: str, status: int | None, code: int | None, attempts: int) -> InputError:
+    # Every value is an internal category or numeric observation. Do not add
+    # endpoint/stderr/exception text: gh may include a signed redirect URL.
+    http = str(status) if status is not None else "unknown"
+    exit_code = str(code) if code is not None else "not-started"
+    return InputError(f"GitHub API request failed (category={category}; http={http}; "
+                      f"exit={exit_code}; attempts={attempts}).")
+
+
 def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
-    """Bound disk growth and time while gh follows GitHub's artifact redirect."""
+    """Retry only an exact idempotent GET within one 300-second budget."""
+    deadline = time.monotonic() + 300
+    last_status = last_code = None
     with target.open("xb") as output, tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(["gh", "api", endpoint], stdout=output, stderr=errors)
-        deadline = time.monotonic() + 300
-        try:
-            while process.poll() is None:
-                require(time.monotonic() < deadline, "GitHub API request timed out")
-                require(os.fstat(output.fileno()).st_size <= maximum and
-                        os.fstat(errors.fileno()).st_size <= MAX_API_BYTES,
-                        "GitHub API response exceeded byte cap")
-                time.sleep(0.1)
-            require(process.returncode == 0, f"GitHub API request failed: {endpoint}")
-            require(os.fstat(output.fileno()).st_size <= maximum,
-                    "GitHub API response exceeded byte cap")
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+        for attempt in range(1, 4):
+            if time.monotonic() >= deadline:
+                raise gh_failure("deadline", last_status, last_code, attempt - 1)
+            # Reuse the same descriptors, but never append or parse the failed
+            # attempt's partial stdout/stderr as part of a later response.
+            try:
+                output.seek(0)
+                output.truncate(0)
+                errors.seek(0)
+                errors.truncate(0)
+            except OSError:
+                raise gh_failure("local-io", last_status, last_code, attempt - 1) from None
+            if time.monotonic() >= deadline:
+                raise gh_failure("deadline", last_status, last_code, attempt - 1)
+            last_status = None
+            try:
+                process = subprocess.Popen(["gh", "api", "--method", "GET", endpoint], stdout=output, stderr=errors)
+            except OSError:
+                raise gh_failure("launch-error", None, None, attempt) from None
+            failure = None
+            try:
+                while True:
+                    code = process.poll()
+                    if os.fstat(output.fileno()).st_size > maximum or os.fstat(errors.fileno()).st_size > MAX_API_BYTES:
+                        failure = "byte-cap"
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        failure = "deadline"
+                        break
+                    if code is not None:
+                        break
+                    time.sleep(min(0.1, remaining))
+            except OSError:
+                failure = "local-io"
+            finally:
+                try:
+                    try:
+                        if process.returncode is None:
+                            # gh is our direct child. Kill a still-running fetch
+                            # before reaping it or starting another attempt.
+                            process.kill()
+                    finally:
+                        # Reap even when kill races with exit or reports an
+                        # error. Never expose local exception text to callers.
+                        process.wait()
+                except OSError:
+                    failure = failure or "local-io"
+            last_code = process.returncode
+            if failure is not None:
+                raise gh_failure(failure, last_status, last_code, attempt)
+            if time.monotonic() >= deadline:
+                raise gh_failure("deadline", None, last_code, attempt)
+            if last_code == 0:
+                return
+            if last_code < 0:
+                raise gh_failure("process-signal", None, last_code, attempt)
+            if last_code != 1:
+                # gh reserves exit 4 for authentication and exit 2 for cancel.
+                # Only its generic request-failure exit is eligible for retry.
+                category = "authentication" if last_code == 4 else "cli-exit"
+                raise gh_failure(category, None, last_code, attempt)
+            try:
+                errors.seek(0)
+                retry, category, last_status = classify_gh_failure(errors.read(65537))
+            except OSError:
+                raise gh_failure("local-io", None, last_code, attempt) from None
+            if not retry or attempt == 3:
+                raise gh_failure(category, last_status, last_code, attempt)
+            # Both sleeps and every subsequent launch share the original
+            # deadline. No per-attempt timeout or retry on a cap/local error.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise gh_failure("deadline", last_status, last_code, attempt)
+            time.sleep(min(float(attempt), remaining))
 
 
 def api(endpoint: str) -> dict:
