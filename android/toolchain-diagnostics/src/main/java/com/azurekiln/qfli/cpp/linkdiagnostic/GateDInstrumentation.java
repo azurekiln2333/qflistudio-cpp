@@ -72,6 +72,10 @@ public final class GateDInstrumentation extends Instrumentation {
     }
 
     @Override public void onStart() {
+        if ("true".equals(arguments.getString("traceEvidenceRegressionOnly"))) {
+            TraceEvidenceRegression.run(this, getTargetContext(), arguments);
+            return;
+        }
         started = SystemClock.elapsedRealtime();
         String status = "inconclusive";
         try {

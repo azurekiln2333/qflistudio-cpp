@@ -64,7 +64,8 @@ jobs:
           "$JAVA_HOME/bin/javac" --release 17 -encoding UTF-8 -proc:none \
             -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d "$classes" \
             "$sources/DiagnosticFiles.java" "$sources/GateDInstrumentation.java" \
-            "$sources/InputProfileReader.java" "$sources/TraceEvidence.java"
+            "$sources/InputProfileReader.java" "$sources/TraceEvidence.java" \
+            "$sources/TraceEvidenceRegression.java"
 
   # Application installers supplies the native packages when it calls this workflow.
   # A standalone dispatch builds fresh inputs in its own run and attempt.

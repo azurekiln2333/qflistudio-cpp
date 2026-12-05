@@ -197,6 +197,96 @@ log 'Installing only the supplied diagnostic APK; compiler/driver processes are 
 run_log timeout --signal=TERM --kill-after=10s 120s "$ADB" -s "$ADB_SERIAL" install -t -r "$APK" \
   || fail 'Debug APK installation failed.'
 
+REGRESSION_DIR="$EVIDENCE_DIR/java-regression"
+mkdir -- "$REGRESSION_DIR"
+log 'Running the actual Android Java reducer against synthetic private fixtures.'
+set +e
+timeout --signal=INT --kill-after=10s 90s "$ADB" -s "$ADB_SERIAL" shell am instrument -w -r \
+  -e traceEvidenceRegressionOnly true -e regressionChallenge "$CHALLENGE" \
+  "$INSTRUMENTATION" 2>&1 | tee "$REGRESSION_DIR/instrumentation.log" | tee -a "$EVIDENCE_DIR/runner.log"
+regression_status=${PIPESTATUS[0]}
+# A timed-out adb client does not terminate app instrumentation. Stop this
+# synthetic-only invocation before the independent main diagnostic attempt.
+if [[ "$regression_status" -ne 0 ]]; then
+  timeout --signal=TERM --kill-after=2s 10s "$ADB" -s "$ADB_SERIAL" shell am force-stop "$APK_PACKAGE" \
+    > "$REGRESSION_DIR/stop.log" 2>&1
+  printf 'regressionStopExitCode=%s\n' "$?" >> "$EVIDENCE_DIR/invocation.txt"
+fi
+set -e
+printf 'javaRegressionExitCode=%s\n' "$regression_status" >> "$EVIDENCE_DIR/invocation.txt"
+
+# Reuse the bounded read-only adb helper without changing the device verifier.
+# This report has its own schema and never enters the real receipt verifier.
+set +e
+python3 -I -B - "$SCRIPT_DIR" "$REGRESSION_DIR" "$ADB" "$ADB_SERIAL" "$CHALLENGE" "$regression_status" \
+  2>&1 <<'PY' | tee "$REGRESSION_DIR/verification.log" | tee -a "$EVIDENCE_DIR/runner.log"
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import verify_device as verify
+
+root = Path(sys.argv[2])
+adb, serial, challenge = sys.argv[3:6]
+exit_code = int(sys.argv[6])
+schema = "gate-d-trace-evidence-regression/1"
+relative = f"trace-evidence-regression/{challenge}/report.json"
+summary = {"schema": "gate-d-trace-evidence-regression-runner/1", "status": "failed",
+           "diagnosticOnly": True, "syntheticFixtures": True, "nextUidVerified": False,
+           "productionEligible": False, "instrumentationExit": exit_code, "findings": []}
+try:
+    summary["reportIdentity"] = verify.run_as_cat(adb, serial, relative, root / "report.json",
+                                                 1024 * 1024, "Java regression report", timeout_seconds=30)
+    report, _ = verify.parse_json_file(root / "report.json", 1024 * 1024, "Java regression report")
+    summary["report"] = report
+    summary["instrumentationLog"] = verify.hash_file(root / "instrumentation.log", 2 * 1024 * 1024)
+    values, codes = {}, []
+    for line in (root / "instrumentation.log").read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("INSTRUMENTATION_RESULT: "):
+            key, separator, value = line.removeprefix("INSTRUMENTATION_RESULT: ").partition("=")
+            verify.require(separator and key not in values, "Malformed or duplicate Java regression RESULT field")
+            values[key] = value
+        elif line.startswith("INSTRUMENTATION_CODE: "):
+            codes.append(line.removeprefix("INSTRUMENTATION_CODE: ").strip())
+    summary["instrumentationResult"] = {"bundle": values, "codes": codes}
+    verify.require(exit_code == 0, f"Java regression instrumentation command exited {exit_code}")
+    verify.require(values == {"schema": schema, "status": "passed",
+                              "report": f"files/{relative}", "challenge": challenge} and codes == ["-1"],
+                   "Java regression RESULT bundle/code is missing or does not pass")
+    verify.require(isinstance(report, dict) and report.get("schema") == schema and
+                   report.get("challenge") == challenge and report.get("status") == "passed" and
+                   report.get("diagnosticOnly") is True and report.get("syntheticFixtures") is True and
+                   report.get("nativeExecution") is False and report.get("nextUidVerified") is False and
+                   report.get("productionEligible") is False, "Java regression report identity/scope differs")
+    names = [f"positive-{index}" for index in range(5)] + [
+        "missing-rx", "unsafe-x", "unsafe-wx", "unsafe-rwx", "unapproved-runtime",
+        "no-loader-arm", "bad-loader-pc", "unsafe-then-malformed", "private-fd-identity"]
+    expected = {f"{variant}-{name}" for variant in ("baseline", "mapped") for name in names}
+    tests = report.get("tests")
+    verify.require(isinstance(tests, list) and len(tests) == len(expected) and
+                   all(isinstance(test, dict) and test.get("passed") is True for test in tests) and
+                   {test.get("id") for test in tests} == expected and
+                   type(report.get("total")) is int and report["total"] == len(expected) and
+                   type(report.get("passed")) is int and report["passed"] == len(expected) and
+                   report.get("errors") == [], "The exact 28 Java reducer regressions did not all pass")
+    summary["status"] = "passed"
+except Exception as error:
+    summary["findings"].append(str(error))
+with (root / "result.json").open("x", encoding="utf-8") as output:
+    json.dump(summary, output, sort_keys=True, indent=2)
+    output.write("\n")
+print(f"Android Java reducer synthetic regression status={summary['status']}")
+for finding in summary["findings"]:
+    print(finding, file=sys.stderr)
+sys.exit(0 if summary["status"] == "passed" else 1)
+PY
+regression_verification_status=${PIPESTATUS[0]}
+set -e
+printf 'javaRegressionVerificationExitCode=%s\n' "$regression_verification_status" >> "$EVIDENCE_DIR/invocation.txt"
+
+# Always attempt the real diagnostic and its saved-evidence recovery, including
+# after a failed, malformed or interrupted synthetic regression invocation.
 log "Invoking app-owned instrumentation $INSTRUMENTATION for challenge $CHALLENGE."
 set +e
 timeout --signal=INT --kill-after=10s 600s "$ADB" -s "$ADB_SERIAL" shell am instrument -w -r \
@@ -232,9 +322,11 @@ python3 -I -B "$SCRIPT_DIR/verify_device.py" \
   2>&1 | tee "$EVIDENCE_DIR/verification.log" | tee -a "$EVIDENCE_DIR/runner.log"
 verification_status=${PIPESTATUS[0]}
 set -e
-if [[ "$verification_status" -ne 0 ]]; then
-  printf 'Instrumentation exit=%s; hosted receipt verification exit=%s.\n' \
-    "$instrumentation_status" "$verification_status" > "$EVIDENCE_DIR/failure.txt"
+if [[ "$regression_status" -ne 0 || "$regression_verification_status" -ne 0 \
+   || "$instrumentation_status" -ne 0 || "$verification_status" -ne 0 ]]; then
+  printf 'Java regression exit=%s; regression verification exit=%s; instrumentation exit=%s; hosted receipt verification exit=%s.\n' \
+    "$regression_status" "$regression_verification_status" "$instrumentation_status" "$verification_status" \
+    > "$EVIDENCE_DIR/failure.txt"
   exit 1
 fi
 
