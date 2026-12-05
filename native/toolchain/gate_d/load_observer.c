@@ -370,7 +370,7 @@ bool gate_d_resolve_linker(pid_t tid, gate_d_linker *out, char error[160]) {
         if (!record_loader_symbol(matches, slot) || symbol.st_shndx == SHN_UNDEF ||
             symbol.st_shndx >= header.e_shnum || ELF64_ST_TYPE(symbol.st_info) != STT_FUNC ||
             ELF64_ST_BIND(symbol.st_info) != STB_GLOBAL ||
-            ELF64_ST_VISIBILITY(symbol.st_other) != STV_DEFAULT || symbol.st_size == 0 ||
+            (symbol.st_other & 0x3) != STV_DEFAULT || symbol.st_size == 0 ||
             symbol.st_value > UINT64_MAX - value.load_bias) goto done;
         entry_lengths[slot] = symbol.st_size < 16u ? (size_t)symbol.st_size : 16u;
         unsigned executable = 0;
