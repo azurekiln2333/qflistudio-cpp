@@ -7,10 +7,13 @@ The original checkout retains only user-owned untracked `icon/`.
 
 ## Normative contract
 
-Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 5 commit
-`67b384e0be946af43796852ceb920f15ee0b5c42`, under
+Read exact Git objects in `azurekiln2333/qflistudio-next` at amendment 6 commit
+`b3c53351fd01cc3dd6996aa910e9bbbaa302098d`, under
 `.trellis/tasks/12-02-cross-app-toolchains/`: `design.md`, `implement.md`,
 `research/capability-matrix.md` and the five `release-gate/next-gate-*` files.
+Amendment 6 adds a JSON product routing exception and JSON-owned A47 checks.
+It preserves CPP behavior, A1–A46, public protocol and release-record shapes.
+Future producer records use the current amendment-6 `contractSha`.
 Amendment 5 defines the decoded request and echoed lease package grammar:
 ASCII dotted letter-leading segments, with 3..223 decoded UTF-8 bytes.
 Syntax, installed identity, correlation and action semantics remain separate.
@@ -19,7 +22,8 @@ Amendment 3 adds canonical string bytes, queryModes restrictions, compiled-ABI
 lease equality and post-accept semantic NUL rejection. Amendment 2's parser
 and private snapshot rules otherwise remain in force. OHOS, runtime and
 release-record rules are unchanged. Examples are synthetic. See
-`research/amendment5-receipt.md` for the current exact read receipt.
+`research/amendment6-receipt.md` for the current exact read receipt and
+`research/amendment5-receipt.md` for the retained package-name requirements.
 The contract commit is not a green Core, Next harness or verifier implementation.
 Report conflicts to w6D:p1 before changing any schema.
 
