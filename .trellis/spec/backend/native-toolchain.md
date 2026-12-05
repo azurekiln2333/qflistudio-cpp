@@ -123,6 +123,32 @@ actual application process before changing the capability declaration.
 
 ## Complete mobile dependency workflow
 
+### Linux host NAPI regression gate
+
+- `native-artifacts.yml` includes `portable-host` for reusable `all`/`ohos`
+  runs and a dedicated `portable-host` dispatch. The direct Native PR workflow
+  remains a workflow-definition check; Application owns expensive PR builds.
+- Build fresh Linux x86_64 PIC compiler and interpreter dependencies from the
+  five existing hash-pinned portable archives. Cross-target packages and the
+  OHOS TableGen-only host tree cannot supply this gate's host archives.
+- Use `Unix Makefiles`, enable both probe targets to generate `link.txt`, and
+  build only `qfli_compiler` and `qfli_wasm`. The regression reads `flags.make`
+  and probe link metadata, recompiles the current adapters and links the real
+  portable NAPI bridge. Keep compiler/runtime native ABI and PIC consistent.
+- Ubuntu 24.04 installs `build-essential`, Clang/LLD/LLVM 18, Python 3.12 or
+  newer and matched apt `nodejs`/`libnode-dev`. Run the regression as the
+  ordinary runner UID; its permission-induced cleanup failure is intentional.
+- Keep downloads, sources, build trees and evidence below `RUNNER_TEMP`.
+  Initialize these paths in a runner step and export them through `GITHUB_ENV`;
+  `runner.temp` is unavailable in job-level `env` expressions.
+  Extract only selected LLVM source projects and WASI resource directories.
+  Build compiler then runtime with parallelism two. Do not reclaim space by
+  deleting preinstalled SDKs or assume a prior host cache exists.
+- Record checkout SHA, run/attempt, package/tool versions, resource usage,
+  command logs and CMake/probe metadata. Upload evidence, not build trees or
+  a new release package. Cold-run disk headroom and host execution require a
+  successful hosted receipt; neither proves OHOS device behavior.
+
 ### Scope and commands
 
 - Android `build-android-llvm-linux.sh --ndk PATH --abi ABI [--preflight-only]`

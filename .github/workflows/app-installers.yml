@@ -26,6 +26,7 @@ on:
       - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
+      - .github/workflows/android-link-input-diagnostic.yml
       - tool/ci/**
       - test/**
       - native/**
@@ -51,6 +52,7 @@ on:
       - .github/release-artifacts.json
       - .github/workflows/app-installers.yml
       - .github/workflows/native-artifacts.yml
+      - .github/workflows/android-link-input-diagnostic.yml
       - tool/ci/**
       - test/**
       - native/**
@@ -82,7 +84,7 @@ defaults:
     working-directory: qfli_c
 
 env:
-  CORE_REVISION: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+  CORE_REVISION: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
   FLUTTER_VERSION: 3.41.9
   FLUTTER_REVISION: 00b0c91f06209d9e4a41f71b7a512d6eb3b9c694
 
@@ -124,7 +126,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -145,6 +147,21 @@ jobs:
           git config --global core.longpaths true
           python -B ../qflistudio-core/tool/ci/prepare_flutter_core.py --flavor official --sdk-root ../flutter --sdk-revision "$FLUTTER_REVISION"
           ../flutter/bin/flutter pub get
+      - name: Verify the real Core canonicalizer test-only contract
+        run: |
+          set -euo pipefail
+          python -I -B tool/ci/check_core_interop_contract.py canonicalizer-smoke \
+            --core-root ../qflistudio-core --package-config .dart_tool/package_config.json \
+            --dart ../flutter/bin/cache/dart-sdk/bin/dart.exe \
+            --evidence-dir "$RUNNER_TEMP/core-interop-canonicalizer"
+      - name: Retain test-only canonicalizer evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpp-core-canonicalizer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-interop-canonicalizer/
+          if-no-files-found: error
+          retention-days: 14
       - name: Select the hosted GCC toolchain for desktop fixtures
         run: |
           set -euo pipefail
@@ -178,6 +195,346 @@ jobs:
       - name: Run Python unit tests
         run: python3 -I -m unittest discover -s tool/ci -p 'test_*.py'
 
+  toolchain-source-checks:
+    name: Android toolchain driver and utility checks
+    needs: [ci-tests, actionlint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qfli_c
+          persist-credentials: false
+      - name: Install the pinned Android NDK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.0.12077973'
+      - name: Compile utility sources on host and both ABIs
+        env:
+          NDK_VERSION: 27.0.12077973
+        run: bash tool/ci/run_android_toolchain_source_checks.sh
+      - name: Run the explicit driver utility suite
+        run: python3 -I -B tool/ci/test_android_toolchain_driver.py -v
+      - name: Build and inspect the host and Android drivers
+        run: bash tool/ci/run_android_toolchain_driver_checks.sh
+      - name: Run the explicit public driver process suite
+        run: python3 -I -B tool/ci/test_android_toolchain_driver_process.py -v
+
+  toolchain-link-evidence:
+    name: Android toolchain link-input evidence
+    needs: [ci-tests, actionlint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            artifact_id: 15575942141
+            producer_job_id: 143237336703
+            archive_digest: sha256:f8625ba42a255cf8df2bfb6b973172ded5f22db0cce9e263df0f2a289058c692
+          - abi: x86_64
+            artifact_id: 15574419266
+            producer_job_id: 143237336762
+            archive_digest: sha256:bd678c08d07998e151bdeb1494deaed0c0792c61a12a1f86e402122c950c76ba
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Fixed inspection source. Never a latest-artifact or branch lookup.
+      EVIDENCE_RUN_ID: '46815303681'
+      # Attempt 1 is the attempt whose wall-clock window produced these archives.
+      EVIDENCE_RUN_ATTEMPT: '1'
+      # Attempt 1 concluded failure. That is recorded, not substituted away.
+      EVIDENCE_RUN_CONCLUSION: failure
+      # The run's claimed head SHA is recorded, never compared to sourceCommit.
+      EVIDENCE_CLAIMED_HEAD: ac52ea04bb08e84e0886fe53f0db24844b6271a7
+      # Immutable claim carried inside the archived build manifest.
+      EVIDENCE_SOURCE_COMMIT: 9d6e0ef0e796260ed43b514118505093c9abffb1
+      EVIDENCE_REPOSITORY: azurekiln2333/qflistudio-cpp
+    steps:
+      - name: Check out application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qfli_c
+          persist-credentials: false
+      - name: Authenticate the artifact identity before use
+        env:
+          ARTIFACT_ID: ${{ matrix.artifact_id }}
+          ARCHIVE_DIGEST: ${{ matrix.archive_digest }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$EVIDENCE_REPOSITORY/actions/artifacts/$ARTIFACT_ID" \
+            > "$RUNNER_TEMP/artifact.json"
+          python3 -I -B - "$RUNNER_TEMP/artifact.json" <<'PY'
+          import json, os, sys
+
+          expected = {
+              'run_id': os.environ['EVIDENCE_RUN_ID'],
+              'digest': os.environ['ARCHIVE_DIGEST'],
+              'name': f"qfli-native-android-{os.environ['ABI']}",
+              'head_sha': os.environ['EVIDENCE_CLAIMED_HEAD'],
+          }
+          with open(sys.argv[1], encoding='utf-8') as handle:
+              artifact = json.load(handle)
+          run = artifact.get('workflow_run') or {}
+          actual = {
+              'run_id': str(run.get('id')),
+              'digest': artifact.get('digest'),
+              'name': artifact.get('name'),
+              'head_sha': run.get('head_sha'),
+          }
+          problems = [f"{key}: {actual[key]!r} is not {value!r}"
+                      for key, value in expected.items() if actual[key] != value]
+          if str(artifact.get('id')) != os.environ['ARTIFACT_ID']:
+              problems.append(f"artifact id: {artifact.get('id')!r} is not {os.environ['ARTIFACT_ID']!r}")
+          if artifact.get('expired') is not False:
+              problems.append(f"expired: {artifact.get('expired')!r} is not False")
+          if problems:
+              print('artifact identity failed: ' + '; '.join(problems), file=sys.stderr)
+              raise SystemExit(1)
+          print('artifact identity matched: ' + ', '.join(f'{k}={v}' for k, v in expected.items()))
+          PY
+      - name: Authenticate the producer run metadata
+        env:
+          ARTIFACT_ID: ${{ matrix.artifact_id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$EVIDENCE_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID/attempts/$EVIDENCE_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/run.json"
+          python3 -I -B - "$RUNNER_TEMP/run.json" <<'PY'
+          import json, os, sys
+
+          with open(sys.argv[1], encoding='utf-8') as handle:
+              run = json.load(handle)
+          expected = {
+              'id': os.environ['EVIDENCE_RUN_ID'],
+              'run_attempt': os.environ['EVIDENCE_RUN_ATTEMPT'],
+              'event': 'pull_request',
+              'head_sha': os.environ['EVIDENCE_CLAIMED_HEAD'],
+              'status': 'completed',
+              # Attempt 1 did not succeed. The archives remain inspectable
+              # evidence; this job makes no successful-producer claim.
+              'conclusion': os.environ['EVIDENCE_RUN_CONCLUSION'],
+          }
+          actual = {key: str(run.get(key)) for key in expected}
+          problems = [f"{key}: {actual[key]!r} is not {value!r}"
+                      for key, value in expected.items() if actual[key] != value]
+          if problems:
+              print('run metadata failed: ' + '; '.join(problems), file=sys.stderr)
+              raise SystemExit(1)
+          print('run metadata matched: attempt ' + actual['run_attempt']
+                + ', event ' + actual['event'] + ', conclusion ' + actual['conclusion']
+                + ' (recorded; this is an inspection receipt, not eligibility)')
+          PY
+      - name: Authenticate the producing native job
+        env:
+          PRODUCER_JOB_ID: ${{ matrix.producer_job_id }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$EVIDENCE_REPOSITORY/actions/jobs/$PRODUCER_JOB_ID" \
+            > "$RUNNER_TEMP/job.json"
+          python3 -I -B - "$RUNNER_TEMP/job.json" <<'PY'
+          import json, os, sys
+
+          with open(sys.argv[1], encoding='utf-8') as handle:
+              job = json.load(handle)
+          expected_name = 'Build native dependencies / Android ' + os.environ['ABI']
+          problems = []
+          if str(job.get('id')) != os.environ['PRODUCER_JOB_ID']:
+              problems.append(f"id: {job.get('id')!r}")
+          if job.get('name') != expected_name:
+              problems.append(f"name: {job.get('name')!r} is not {expected_name!r}")
+          if job.get('conclusion') != 'success':
+              problems.append(f"conclusion: {job.get('conclusion')!r}")
+          run = job.get('run_id')
+          if str(run) != os.environ['EVIDENCE_RUN_ID']:
+              problems.append(f"run id: {run!r}")
+          # The original producing job must be the attempt-1 job, never the
+          # replayed row that attempt 3 reports for the same work.
+          if str(job.get('run_attempt')) != os.environ['EVIDENCE_RUN_ATTEMPT']:
+              problems.append(f"job run_attempt: {job.get('run_attempt')!r} is not "
+                              + repr(os.environ['EVIDENCE_RUN_ATTEMPT']))
+          if problems:
+              print('producer job failed: ' + '; '.join(problems), file=sys.stderr)
+              raise SystemExit(1)
+          # The job's own run_attempt is asserted above as an equality, so the
+          # replay row attempt 3 reports for the same work cannot satisfy it.
+          print('producer job ' + os.environ['PRODUCER_JOB_ID'] + ' success on '
+                + 'attempt ' + str(job.get('run_attempt'))
+                + '; started=' + str(job.get('started_at'))
+                + ' completed=' + str(job.get('completed_at')))
+          PY
+      - name: Download and hash the archive on the hosted runner
+        env:
+          ARTIFACT_ID: ${{ matrix.artifact_id }}
+          ARCHIVE_DIGEST: ${{ matrix.archive_digest }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$EVIDENCE_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            > "$RUNNER_TEMP/$ABI.zip"
+          raw="$(sha256sum "$RUNNER_TEMP/$ABI.zip" | cut -d' ' -f1)"
+          test "sha256:$raw" = "$ARCHIVE_DIGEST"
+          echo "archive sha256 matched: sha256:$raw"
+      - name: Inventory link-time and runtime ELF inputs
+        env:
+          ABI: ${{ matrix.abi }}
+          ARTIFACT_ID: ${{ matrix.artifact_id }}
+          ARCHIVE_DIGEST: ${{ matrix.archive_digest }}
+          PRODUCER_JOB_ID: ${{ matrix.producer_job_id }}
+        run: |
+          set -euo pipefail
+          # Paths are repository-relative: the workflow-level default
+          # working-directory is already qfli_c.
+          python3 -I -B tool/ci/inspect_android_link_inputs.py \
+            --abi "$ABI" \
+            --archive "$RUNNER_TEMP/$ABI.zip" \
+            --expected-run-id "$EVIDENCE_RUN_ID" \
+            --expected-run-attempt "$EVIDENCE_RUN_ATTEMPT" \
+            --expected-head-sha "$EVIDENCE_CLAIMED_HEAD" \
+            --repository "$EVIDENCE_REPOSITORY" \
+            > "$RUNNER_TEMP/$ABI.link-inputs.json"
+          python3 -I -B - "$RUNNER_TEMP/$ABI.link-inputs.json" <<'PY'
+          import json, os, re, sys
+
+          with open(sys.argv[1], encoding='utf-8') as handle:
+              report = json.load(handle)
+          MEMBERS = ('crtbegin_so.o', 'crtend_so.o', 'libc.so', 'libm.so',
+                     'libdl.so', 'libc++.so', 'libc++_shared.so')
+          identity = report.get('identity') or {}
+          build = report.get('build') or {}
+          problems = []
+          if report.get('abi') != os.environ['ABI']:
+              problems.append(f"abi is {report.get('abi')!r}")
+          if identity.get('headShaComparedToSourceCommit') is not False:
+              problems.append('collector compared the claimed head SHA to sourceCommit')
+          if identity.get('sourceDirty') is not False:
+              problems.append(f"archived build manifest has sourceDirty={identity.get('sourceDirty')!r}")
+          if not re.fullmatch(r'[0-9a-f]{40}', str(identity.get('sourceCommit') or '')):
+              problems.append(f"archived build manifest has no sourceCommit: {identity.get('sourceCommit')!r}")
+          elif identity['sourceCommit'] != os.environ['EVIDENCE_SOURCE_COMMIT']:
+              problems.append('archived build manifest sourceCommit '
+                              + repr(identity['sourceCommit']) + ' is not the pinned '
+                              + repr(os.environ['EVIDENCE_SOURCE_COMMIT']))
+          if str(build.get('runId')) != os.environ['EVIDENCE_RUN_ID']:
+              problems.append(f"archived build manifest runId is {build.get('runId')!r}")
+          if str(build.get('runAttempt')) != os.environ['EVIDENCE_RUN_ATTEMPT']:
+              problems.append(f"archived build manifest runAttempt is {build.get('runAttempt')!r}")
+          members = report.get('members') or []
+          missing = [probe for probe in MEMBERS if probe not in {m.get('name') for m in members}]
+          if missing:
+              problems.append('collector omitted probes: ' + ', '.join(missing))
+          if problems:
+              print('link-input evidence failed: ' + '; '.join(problems), file=sys.stderr)
+              raise SystemExit(1)
+          print('sourceCommit=' + identity['sourceCommit']
+                + ' claimedHeadSha=' + str(identity.get('claimedHeadSha'))
+                + ' (recorded, not compared)')
+
+          def cell(value):
+              if value is None or value == '':
+                  return '-'
+              return str(value).replace('|', '\\|')
+
+          lines = [
+              '### Android toolchain link-input evidence: ' + os.environ['ABI'],
+              '',
+              'Inspection receipt only. Run ' + os.environ['EVIDENCE_RUN_ID']
+              + ' attempt ' + os.environ['EVIDENCE_RUN_ATTEMPT']
+              + ' (`pull_request`) concluded `' + os.environ['EVIDENCE_RUN_CONCLUSION']
+              + '`; that failure is recorded, not hidden. The producing native job '
+              + os.environ.get('PRODUCER_JOB_ID', '-') + ' completed successfully.'
+              + ' Not a release source, candidate, gate or promotion, and no'
+              + ' Next-UID claim.',
+              '',
+              'Artifact `' + os.environ['ARTIFACT_ID'] + '`, archive `'
+              + os.environ['ARCHIVE_DIGEST'] + '`.',
+              '',
+              '`sourceCommit` from the archived build manifest: `'
+              + identity['sourceCommit'] + '` (runAttempt '
+              + str(identity.get('runAttempt')) + '). It is the embedded claim and'
+              + ' the only source claim here.',
+              '',
+              '`claimedHeadSha` `' + str(identity.get('claimedHeadSha'))
+              + '` is the run-level head only; recorded and deliberately not'
+              ' compared to `sourceCommit`. No main-source claim is made.',
+              '',
+              '| probe | layer | member | bytes | sha256 | format | type | machine | role |',
+              '| --- | --- | --- | ---: | --- | --- | --- | --- | --- |',
+          ]
+          for member in members:
+              if member.get('status') != 'present':
+                  lines.append('| `' + str(member.get('name')) + '` | absent | n/a | n/a'
+                               + ' | n/a | n/a | n/a | n/a | n/a |')
+                  continue
+              # A non-ELF member legitimately has null class/type/machine. Report
+              # that as the collector's own fact, never as a missing value.
+              form = member.get('format')
+              lines.append('| `' + str(member.get('name')) + '` | '
+                           + cell(member.get('layer')) + ' | `'
+                           + cell(member.get('member')) + '` | '
+                           + cell(member.get('bytes')) + ' | `'
+                           + cell(member.get('sha256')) + '` | '
+                           + cell(form) + ' | '
+                           + (cell(member.get('type')) if form == 'elf' else 'not-elf') + ' | '
+                           + (cell(member.get('machine')) if form == 'elf' else 'not-elf') + ' | '
+                           + cell(member.get('role')) + ' |')
+          lines.append('')
+          for finding in report.get('findings') or []:
+              lines.append('- ' + str(finding.get('severity')) + ' `'
+                           + str(finding.get('code')) + '`: '
+                           + str(finding.get('message')))
+          summary = '\n'.join(lines) + '\n'
+          target = os.environ.get('GITHUB_STEP_SUMMARY')
+          if target:
+              with open(target, 'a', encoding='utf-8') as handle:
+                  handle.write(summary)
+          sys.stdout.write(summary)
+          PY
+      - name: Upload the inspection report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qfli-toolchain-link-evidence-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.abi }}.link-inputs.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  toolchain-extension-smoke:
+    name: Android toolchain extension synthetic Gradle smoke
+    needs: [ci-tests, actionlint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: qfli_c
+          persist-credentials: false
+      - name: Install the pinned SDK, Build Tools and NDK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' \
+            'build-tools;36.0.0' \
+            'ndk;27.0.12077973'
+      - name: Assemble the extension from synthetic input and check the APK
+        run: |
+          set -euo pipefail
+          # The runner exports JDK 17 through its process environment. Job-level
+          # env cannot read it, so it is read here and a missing value fails.
+          export JAVA_HOME="${JAVA_HOME_17_X64:?hosted JDK17 missing}"
+          bash tool/ci/run_android_extension_smoke.sh
+
   native-artifacts:
     if: ${{ !inputs.native_run_id && (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android' || inputs.target == 'ios' || inputs.target == 'ohos') }}
     name: Build native dependencies
@@ -185,6 +542,12 @@ jobs:
     uses: ./.github/workflows/native-artifacts.yml
     with:
       target: ${{ inputs.target || 'all' }}
+
+  link-input-diagnostic:
+    name: Android link-input diagnostic
+    needs: native-artifacts
+    if: ${{ !cancelled() && needs.native-artifacts.result != 'skipped' && (!inputs.target || inputs.target == 'all' || inputs.target == 'android') }}
+    uses: ./.github/workflows/android-link-input-diagnostic.yml
 
   native-input-gate:
     name: Check native artifact availability
@@ -256,7 +619,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -341,7 +704,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -466,7 +829,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -594,7 +957,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -684,7 +1047,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
       - name: Check out Flutter 3.41.9
@@ -787,9 +1150,42 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: azurekiln2333/qflistudio-core
-          ref: 8e031313ffc8d531c5a6b4d131f721f35da04c86
+          ref: 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524
           path: qflistudio-core
           persist-credentials: false
+      - name: Synchronize and check exact Core receiver build inputs
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C ../qflistudio-core rev-parse HEAD)" = "$CORE_REVISION"
+          python3 -I -B ../qflistudio-core/tool/interop/sync_ohos_receiver.py \
+            --sync --core-root ../qflistudio-core --core-ref "$CORE_REVISION" \
+            --consumer-root ohos/entry/src/main/ets
+          python3 -I -B ../qflistudio-core/tool/interop/sync_ohos_receiver.py \
+            --check --core-root ../qflistudio-core --core-ref "$CORE_REVISION" \
+            --consumer-root ohos/entry/src/main/ets
+          python3 -I -B tool/ci/check_core_interop_contract.py source-check \
+            --core-root ../qflistudio-core --consumer-root ohos/entry/src/main/ets \
+            --evidence-dir "$RUNNER_TEMP/core-interop-source"
+      - name: Compile real synced receiver and CPP adapter with selected SDK
+        run: |
+          set -euo pipefail
+          python3 -I -B tool/ci/check_core_interop_contract.py arkts-compile \
+            --core-root ../qflistudio-core --consumer-root ohos/entry/src/main/ets \
+            --evidence-dir "$RUNNER_TEMP/core-interop-arkts"
+      - name: Retain Core source and selected-SDK compiler evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpp-core-interop-ohos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/core-interop-source/
+            ${{ runner.temp }}/core-interop-arkts/*.json
+            ${{ runner.temp }}/core-interop-arkts/*.log
+            ${{ runner.temp }}/core-interop-arkts/node-version.txt
+          if-no-files-found: error
+          retention-days: 14
       - name: Check out the pinned Flutter OHOS release
         run: |
           set -euo pipefail

@@ -1,0 +1,6 @@
+{"file":"AGENTS.md","reason":"Cloud-only validation and ownership"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/prd.md","reason":"Approved requirements and immutable contract"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/design.md","reason":"Assigned implementation boundaries"}
+{"file":".trellis/spec/backend/android-runtime.md","reason":"Existing executable and payload behavior"}
+{"file":".trellis/spec/backend/ohos-runtime.md","reason":"Existing portable runtime lifecycle"}
+{"file":".trellis/spec/backend/source-selection.md","reason":"Entry and compilation unit policy"}

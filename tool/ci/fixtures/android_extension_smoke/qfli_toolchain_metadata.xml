@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qfli_toolchain_protocol" translatable="false" formatted="false">"qfli-toolchain/1"</string>
+    <string name="qfli_toolchain_language" translatable="false" formatted="false">"cpp"</string>
+    <string name="qfli_toolchain_version" translatable="false" formatted="false">"0.0.0-smoke"</string>
+    <string name="qfli_toolchain_actions" translatable="false" formatted="false">"[]"</string>
+    <string name="qfli_toolchain_commands" translatable="false" formatted="false">"{}"</string>
+    <string name="qfli_toolchain_assets_version" translatable="false" formatted="false">"synthetic"</string>
+    <string name="qfli_toolchain_manifest" translatable="false" formatted="false">"qfli-toolchain/manifest.json"</string>
+</resources>
