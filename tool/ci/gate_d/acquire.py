@@ -37,6 +37,28 @@ MAX_ARCHIVE_BYTES = 512 << 20
 MAX_LOG_BYTES = 64 << 20
 MAX_API_BYTES = 8 << 20
 
+# Finite labels only; a diagnostic never echoes endpoint text, names or IDs.
+# Each pattern is a direct fullmatch for one request this module issues.
+ENDPOINT_SHAPES = (
+    ("run", re.compile("repos/" + re.escape(REPOSITORY) +
+                        r"/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*")),
+    ("jobs", re.compile("repos/" + re.escape(REPOSITORY) +
+                         r"/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*"
+                         r"/jobs\?per_page=100&page=[1-9][0-9]*")),
+    ("job_logs", re.compile("repos/" + re.escape(REPOSITORY) + r"/actions/jobs/[1-9][0-9]*/logs")),
+    ("artifact", re.compile("repos/" + re.escape(REPOSITORY) + r"/actions/artifacts/[1-9][0-9]*")),
+    ("artifact_zip", re.compile("repos/" + re.escape(REPOSITORY) + r"/actions/artifacts/[1-9][0-9]*/zip")),
+)
+
+
+def endpoint_label(endpoint: object) -> str:
+    """Map one of this module's five request shapes to a finite label."""
+    if isinstance(endpoint, str):
+        for label, pattern in ENDPOINT_SHAPES:
+            if pattern.fullmatch(endpoint):
+                return label
+    return "unknown"
+
 
 def decimal(value: object, label: str) -> str:
     require(type(value) in (str, int) and
@@ -56,6 +78,10 @@ def classify_gh_failure(raw: bytes) -> tuple[bool, str, int | None]:
     # file cap. An unrecognized/truncated diagnostic fails without a retry.
     if len(raw) > 65536:
         return False, "diagnostic-truncated", None
+    if not raw.strip():
+        # Blank stderr carries no evidence; distinguishing it from a filled
+        # but unrecognized diagnostic keeps the failure categories finite.
+        return False, "diagnostic-empty", None
     text = raw.lower()
     statuses = [int(match) for match in re.findall(rb"\bhttp(?:/[0-9]+(?:\.[0-9]+)?)?[ \t]+([1-5][0-9]{2})\b", text)]
     status = statuses[-1] if statuses else None
@@ -91,13 +117,14 @@ def classify_gh_failure(raw: bytes) -> tuple[bool, str, int | None]:
     return False, "unclassified", None
 
 
-def gh_failure(category: str, status: int | None, code: int | None, attempts: int) -> InputError:
-    # Every value is an internal category or numeric observation. Do not add
-    # endpoint/stderr/exception text: gh may include a signed redirect URL.
+def gh_failure(category: str, status: int | None, code: int | None, attempts: int,
+               endpoint: object = None) -> InputError:
+    # Every value is an internal category, number or finite endpoint label.
+    # Do not add stderr/exception text: gh may include a signed redirect URL.
     http = str(status) if status is not None else "unknown"
     exit_code = str(code) if code is not None else "not-started"
-    return InputError(f"GitHub API request failed (category={category}; http={http}; "
-                      f"exit={exit_code}; attempts={attempts}).")
+    return InputError(f"GitHub API request failed (endpoint={endpoint_label(endpoint)}; "
+                      f"category={category}; http={http}; exit={exit_code}; attempts={attempts}).")
 
 
 def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
@@ -107,7 +134,7 @@ def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
     with target.open("xb") as output, tempfile.TemporaryFile() as errors:
         for attempt in range(1, 4):
             if time.monotonic() >= deadline:
-                raise gh_failure("deadline", last_status, last_code, attempt - 1)
+                raise gh_failure("deadline", last_status, last_code, attempt - 1, endpoint)
             # Reuse the same descriptors, but never append or parse the failed
             # attempt's partial stdout/stderr as part of a later response.
             try:
@@ -116,14 +143,14 @@ def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
                 errors.seek(0)
                 errors.truncate(0)
             except OSError:
-                raise gh_failure("local-io", last_status, last_code, attempt - 1) from None
+                raise gh_failure("local-io", last_status, last_code, attempt - 1, endpoint) from None
             if time.monotonic() >= deadline:
-                raise gh_failure("deadline", last_status, last_code, attempt - 1)
+                raise gh_failure("deadline", last_status, last_code, attempt - 1, endpoint)
             last_status = None
             try:
                 process = subprocess.Popen(["gh", "api", "--method", "GET", endpoint], stdout=output, stderr=errors)
             except OSError:
-                raise gh_failure("launch-error", None, None, attempt) from None
+                raise gh_failure("launch-error", None, None, attempt, endpoint) from None
             failure = None
             try:
                 while True:
@@ -155,30 +182,30 @@ def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
                     failure = failure or "local-io"
             last_code = process.returncode
             if failure is not None:
-                raise gh_failure(failure, last_status, last_code, attempt)
+                raise gh_failure(failure, last_status, last_code, attempt, endpoint)
             if time.monotonic() >= deadline:
-                raise gh_failure("deadline", None, last_code, attempt)
+                raise gh_failure("deadline", None, last_code, attempt, endpoint)
             if last_code == 0:
                 return
             if last_code < 0:
-                raise gh_failure("process-signal", None, last_code, attempt)
+                raise gh_failure("process-signal", None, last_code, attempt, endpoint)
             if last_code != 1:
                 # gh reserves exit 4 for authentication and exit 2 for cancel.
                 # Only its generic request-failure exit is eligible for retry.
                 category = "authentication" if last_code == 4 else "cli-exit"
-                raise gh_failure(category, None, last_code, attempt)
+                raise gh_failure(category, None, last_code, attempt, endpoint)
             try:
                 errors.seek(0)
                 retry, category, last_status = classify_gh_failure(errors.read(65537))
             except OSError:
-                raise gh_failure("local-io", None, last_code, attempt) from None
+                raise gh_failure("local-io", None, last_code, attempt, endpoint) from None
             if not retry or attempt == 3:
-                raise gh_failure(category, last_status, last_code, attempt)
+                raise gh_failure(category, last_status, last_code, attempt, endpoint)
             # Both sleeps and every subsequent launch share the original
             # deadline. No per-attempt timeout or retry on a cap/local error.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise gh_failure("deadline", last_status, last_code, attempt)
+                raise gh_failure("deadline", last_status, last_code, attempt, endpoint)
             time.sleep(min(float(attempt), remaining))
 
 

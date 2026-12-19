@@ -279,13 +279,140 @@ class GhFetchTests(unittest.TestCase):
         with self.assertRaises(InputError) as caught:
             self.fetch([{"code": 1, "stderr": raw}] * 3)
         message = str(caught.exception)
-        self.assertEqual(message, "GitHub API request failed (category=transport-reset; http=unknown; exit=1; attempts=3).")
-        for text in ("https://", "TOPSECRET", "ghs_sensitive", "Authorization", "abc-secret", self.endpoint):
+        self.assertEqual(message, "GitHub API request failed (endpoint=job_logs; "
+                                  "category=transport-reset; http=unknown; exit=1; attempts=3).")
+        for text in ("TOPSECRET", "ghs_sensitive", "abc-secret", "Authorization", "https://", "signed.invalid",
+                     self.endpoint, "145373664031", "logs?sig"):
             self.assertNotIn(text, message)
         self.assert_exact_gets_and_reaped(3)
 
+    def test_terminal_http_and_unclassified_errors_keep_finite_endpoint_label(self):
+        for endpoint, label, raw, category, status in (
+                (f"repos/{acquire.REPOSITORY}/actions/jobs/145373664031/logs", "job_logs",
+                 b'gh: request failure\n'
+                 b'https://pipelines.actions.githubusercontent.com/secret?token=ghs_x\n', "unclassified", "unknown"),
+                (f"repos/{acquire.REPOSITORY}/actions/artifacts/55", "artifact",
+                 b'gh: Not Found (HTTP 404)\n'
+                 b'{"message":"Not Found","documentation_url":"https://api.github.com/actions/artifacts/55"}\n',
+                 "http-permanent", "404")):
+            with self.subTest(endpoint=label):
+                self.reset_fetch()
+                self.endpoint = endpoint
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": raw}])
+                self.assertEqual(str(caught.exception),
+                                 f"GitHub API request failed (endpoint={label}; category={category}; "
+                                 f"http={status}; exit=1; attempts=1).")
+                for text in ("ghs_x", "api.github.com", "documentation_url", endpoint, "55"):
+                    self.assertNotIn(text, str(caught.exception))
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_retry_attempts_keep_original_finite_endpoint_label(self):
+        with self.assertRaises(InputError) as caught:
+            self.fetch([{"code": 1, "stderr": b"connection reset by peer\n"}] * 3)
+        self.assertEqual(str(caught.exception),
+                         "GitHub API request failed (endpoint=job_logs; category=transport-reset; "
+                         "http=unknown; exit=1; attempts=3).")
+        self.assert_exact_gets_and_reaped(3)
+        self.assertEqual(self.sleeps, [1.0, 2.0])
+
+    def test_unknown_terminal_errors_have_no_retry_and_sanitized_message(self):
+        for raw in (b"unknown failure\n", b"gh: cannot parse response\n",
+                    b'Get "https://signed.invalid/?token=ghs_x": malformed status\n'):
+            with self.subTest(raw=raw):
+                self.reset_fetch()
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": raw}])
+                message = str(caught.exception)
+                self.assertEqual(message,
+                                 "GitHub API request failed (endpoint=job_logs; category=unclassified; "
+                                 "http=unknown; exit=1; attempts=1).")
+                for text in ("ghs_x", "signed.invalid", "malformed status", "cannot parse", self.endpoint):
+                    self.assertNotIn(text, message)
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_blank_stderr_is_diagnostic_empty_and_never_retried(self):
+        for raw in (b"", b"\n", b" \t\r\n"):
+            with self.subTest(raw=raw):
+                self.reset_fetch()
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": raw}])
+                self.assertEqual(str(caught.exception),
+                                 "GitHub API request failed (endpoint=job_logs; category=diagnostic-empty; "
+                                 "http=unknown; exit=1; attempts=1).")
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_all_five_request_shapes_map_to_finite_labels_and_reject_other_text(self):
+        shapes = ((f"repos/{acquire.REPOSITORY}/actions/runs/42/attempts/1", "run"),
+                  (self.endpoint, "job_logs"),
+                  (f"repos/{acquire.REPOSITORY}/actions/runs/42/attempts/1/jobs?per_page=100&page=3", "jobs"),
+                  (f"repos/{acquire.REPOSITORY}/actions/artifacts/55", "artifact"),
+                  (f"repos/{acquire.REPOSITORY}/actions/artifacts/55/zip", "artifact_zip"))
+        for endpoint, label in shapes:
+            with self.subTest(label=label):
+                self.reset_fetch()
+                self.endpoint = endpoint
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": b"unrecognized failure\n"}])
+                message = str(caught.exception)
+                self.assertEqual(message,
+                                 f"GitHub API request failed (endpoint={label}; category=unclassified; "
+                                 "http=unknown; exit=1; attempts=1).")
+                for text in (endpoint, "145373664031", "/zip", "?per_page", "runs/42"):
+                    self.assertNotIn(text, message)
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+        for endpoint in ("", "https://signed.invalid/?token=ghs", "repos/x/../../../secret",
+                         "repos/x/actions/jobs/1/logs?token=secret", "repos/x/actions/jobs/1\nsecret",
+                         "repos/x/actions/jobs/1/logs ", "actions/artifacts/55",
+                         "repos/other/repo/actions/artifacts/55",
+                         f"repos/{acquire.REPOSITORY}/actions/artifacts/055",
+                         "repos/x/actions/runs/42/attempts/1",
+                         f"repos/{acquire.REPOSITORY}/actions/runs/42/attempts/1/jobs?per_page=100&page=0",
+                         f"repos/{acquire.REPOSITORY}/actions/runs/42/attempts/1/jobs?per_page=100&page=3&x=1"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(acquire.endpoint_label(endpoint), "unknown")
+                error = acquire.gh_failure("unclassified", None, 1, 1, endpoint)
+                self.assertEqual(str(error), "GitHub API request failed (endpoint=unknown; category=unclassified; "
+                                              "http=unknown; exit=1; attempts=1).")
+                for text in ("secret", "https://"):
+                    self.assertNotIn(text, str(error))
+
+    def test_timeout_retry_attempts_keep_finite_endpoint_label_and_original_limits(self):
+        with self.assertRaises(InputError) as caught:
+            self.fetch([{"code": 1, "duration": 297, "stderr": b"dial tcp: i/o timeout\n"},
+                        {"hang": True, "stdout": b"second partial"}])
+        self.assertEqual(str(caught.exception),
+                         "GitHub API request failed (endpoint=job_logs; category=deadline; "
+                         "http=unknown; exit=-9; attempts=2).")
+        self.assert_exact_gets_and_reaped(2)
+        self.assertLessEqual(self.now, 1300.0)
+        self.assertLess(self.now - self.starts[1], 3)
+
+    def test_retry_attempts_keep_finite_endpoint_label_on_deadline_and_caps(self):
+        with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=http-transient; http=502; "
+                                    "exit=1; attempts=3"):
+            self.fetch([{"code": 1, "stdout": b"partial", "stderr": b"gh: bad gateway (HTTP 502)\n"}] * 3)
+        self.assert_exact_gets_and_reaped(3)
+        self.assertEqual(self.sleeps, [1.0, 2.0])
+        self.reset_fetch()
+        with self.assertRaises(InputError) as caught:
+            self.fetch([{"code": 1, "duration": 299.5, "stderr": b"gh: unavailable (HTTP 503)\n"}])
+        self.assertEqual(str(caught.exception),
+                         "GitHub API request failed (endpoint=job_logs; category=deadline; "
+                         "http=503; exit=1; attempts=1).")
+        self.assert_exact_gets_and_reaped(1)
+        self.assertLessEqual(self.sleeps[-1], 1.0)
+        self.reset_fetch()
+        with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=byte-cap; http=unknown; "
+                                    "exit=1; attempts=1"):
+            self.fetch([{"code": 1, "final_stderr": b"x" * 65}], maximum=64, error_cap=64)
+        self.assert_exact_gets_and_reaped(1)
     def test_http403_wins_over_transient_words_or_other_http_status(self):
-        with self.assertRaisesRegex(InputError, "category=http-permanent; http=403"):
+        with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=http-permanent; http=403"):
             self.fetch([{"code": 1, "stderr": b"gh: forbidden (HTTP 403)\nupstream HTTP 503: unexpected EOF\n"}])
         self.assert_exact_gets_and_reaped(1)
         self.assertEqual(self.sleeps, [])
@@ -295,7 +422,8 @@ class GhFetchTests(unittest.TestCase):
             with self.assertRaises(InputError) as caught:
                 acquire.gh_to_file(self.endpoint, self.target, 64)
         popen.assert_called_once()
-        self.assertIn("category=launch-error; http=unknown; exit=not-started; attempts=1", str(caught.exception))
+        self.assertIn("endpoint=job_logs; category=launch-error; http=unknown; exit=not-started; attempts=1",
+                      str(caught.exception))
         self.assertNotIn("secret-token", str(caught.exception))
 
     def test_http_statuses_and_transport_categories_are_recognized_without_raw_text(self):
@@ -305,13 +433,16 @@ class GhFetchTests(unittest.TestCase):
                  (b"net/http: TLS handshake timeout", "transport-timeout", None),
                  (b"dial tcp: temporary failure in name resolution", "transport-dns-temporary", None),
                  (b"http2: client connection lost", "transport-reset", None),
+                 (b"http2: server sent GOAWAY and closed the connection", "transport-http2", None),
+                 (b"http2: stream error: INTERNAL_ERROR", "transport-http2", None),
+                 (b"dial tcp: connect: connection refused", "transport-refused", None),
                  (b'Get "https://example.invalid": EOF\n', "transport-eof", None)]
         for raw, category, status in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(acquire.classify_gh_failure(raw), (True, category, status))
 
     def test_signalled_child_is_not_retried_despite_transient_diagnostic(self):
-        with self.assertRaisesRegex(InputError, "category=process-signal; http=unknown; exit=-15; attempts=1"):
+        with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=process-signal; http=unknown; exit=-15; attempts=1"):
             self.fetch([{"code": -15, "stderr": b"upstream HTTP 503\n"}])
         self.assert_exact_gets_and_reaped(1)
         self.assertEqual(self.sleeps, [])
@@ -320,7 +451,7 @@ class GhFetchTests(unittest.TestCase):
         for code, category in ((4, "authentication"), (2, "cli-exit"), (7, "cli-exit")):
             with self.subTest(code=code):
                 self.reset_fetch()
-                with self.assertRaisesRegex(InputError, f"category={category}; http=unknown; exit={code}; attempts=1"):
+                with self.assertRaisesRegex(InputError, f"endpoint=job_logs; category={category}; http=unknown; exit={code}; attempts=1"):
                     self.fetch([{"code": code, "stderr": b"upstream HTTP 503: connection reset by peer\n"}])
                 self.assert_exact_gets_and_reaped(1)
                 self.assertEqual(self.sleeps, [])
@@ -339,7 +470,7 @@ class GhFetchTests(unittest.TestCase):
                 mock.patch.object(acquire.os, "fstat", side_effect=monitor_failure):
             with self.assertRaises(InputError) as caught:
                 acquire.gh_to_file(self.endpoint, self.target, 4096)
-        self.assertIn("category=local-io; http=unknown; exit=-9; attempts=1", str(caught.exception))
+        self.assertIn("endpoint=job_logs; category=local-io; http=unknown; exit=-9; attempts=1", str(caught.exception))
         self.assertNotIn("secret", str(caught.exception))
         self.assert_exact_gets_and_reaped(1)
         self.processes[0].kill.assert_called_once_with()
@@ -351,7 +482,7 @@ class GhFetchTests(unittest.TestCase):
                 scenario = {"poll_error": True, error: True}
                 with self.assertRaises(InputError) as caught:
                     self.fetch([scenario])
-                self.assertEqual(str(caught.exception), "GitHub API request failed (category=local-io; http=unknown; exit=-9; attempts=1).")
+                self.assertEqual(str(caught.exception), "GitHub API request failed (endpoint=job_logs; category=local-io; http=unknown; exit=-9; attempts=1).")
                 self.assert_exact_gets_and_reaped(1)
                 self.processes[0].kill.assert_called_once_with()
                 self.assertEqual(self.sleeps, [])
@@ -359,14 +490,14 @@ class GhFetchTests(unittest.TestCase):
     def test_expired_initial_deadline_does_not_launch_a_child(self):
         with mock.patch.object(acquire.subprocess, "Popen") as popen, \
                 mock.patch.object(acquire.time, "monotonic", side_effect=[1000.0, 1300.0]):
-            with self.assertRaisesRegex(InputError, "category=deadline; http=unknown; exit=not-started; attempts=0"):
+            with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=deadline; http=unknown; exit=not-started; attempts=0"):
                 acquire.gh_to_file(self.endpoint, self.target, 4096)
         popen.assert_not_called()
 
     def test_deadline_expired_while_preparing_files_does_not_launch_a_child(self):
         with mock.patch.object(acquire.subprocess, "Popen") as popen, \
                 mock.patch.object(acquire.time, "monotonic", side_effect=[1000.0, 1000.0, 1300.0]):
-            with self.assertRaisesRegex(InputError, "category=deadline; http=unknown; exit=not-started; attempts=0"):
+            with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=deadline; http=unknown; exit=not-started; attempts=0"):
                 acquire.gh_to_file(self.endpoint, self.target, 4096)
         popen.assert_not_called()
 
