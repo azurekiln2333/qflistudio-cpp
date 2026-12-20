@@ -61,6 +61,8 @@ class GhFetchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.target = Path(self.temp.name) / "response"
         self.endpoint = f"repos/{acquire.REPOSITORY}/actions/jobs/145373664031/logs"
+        # The default endpoint is a job-log route, so its literal argv opts in.
+        self.expected_command = ["gh", "api", "--allow-escape-sequences", "--method", "GET", self.endpoint]
         self.now = 1000.0
         self.commands = []
         self.processes = []
@@ -140,8 +142,15 @@ class GhFetchTests(unittest.TestCase):
                 stack.enter_context(patch)
             acquire.gh_to_file(self.endpoint, self.target, maximum)
 
+    def use_endpoint(self, endpoint, *, escape):
+        """Declare the endpoint and its exact expected argv independently."""
+        prefix = ["gh", "api", "--allow-escape-sequences", "--method", "GET"] if escape else \
+                 ["gh", "api", "--method", "GET"]
+        self.endpoint = endpoint
+        self.expected_command = prefix + [endpoint]
+
     def assert_exact_gets_and_reaped(self, count):
-        self.assertEqual(self.commands, [["gh", "api", "--method", "GET", self.endpoint]] * count)
+        self.assertEqual(self.commands, [self.expected_command] * count)
         self.assertEqual(len(self.processes), count)
         for process in self.processes:
             process.wait.assert_called_once_with()
@@ -297,7 +306,7 @@ class GhFetchTests(unittest.TestCase):
                  "http-permanent", "404")):
             with self.subTest(endpoint=label):
                 self.reset_fetch()
-                self.endpoint = endpoint
+                self.use_endpoint(endpoint, escape=label == "job_logs")
                 with self.assertRaises(InputError) as caught:
                     self.fetch([{"code": 1, "stderr": raw}])
                 self.assertEqual(str(caught.exception),
@@ -354,7 +363,7 @@ class GhFetchTests(unittest.TestCase):
         for endpoint, label in shapes:
             with self.subTest(label=label):
                 self.reset_fetch()
-                self.endpoint = endpoint
+                self.use_endpoint(endpoint, escape=label == "job_logs")
                 with self.assertRaises(InputError) as caught:
                     self.fetch([{"code": 1, "stderr": b"unrecognized failure\n"}])
                 message = str(caught.exception)
@@ -411,6 +420,126 @@ class GhFetchTests(unittest.TestCase):
                                     "exit=1; attempts=1"):
             self.fetch([{"code": 1, "final_stderr": b"x" * 65}], maximum=64, error_cap=64)
         self.assert_exact_gets_and_reaped(1)
+
+    def test_dns_failures_are_retried_with_finite_category_and_no_leak(self):
+        for raw in (b'dial tcp: lookup api.github.com: no such host\n',
+                    b'Get "https://signed.invalid/?token=ghs_dns": dial tcp: lookup api.github.com: no such host\n',
+                    b'Get "https://signed.invalid/?token=ghs_dns": could not resolve host: api.github.com\n'):
+            with self.subTest(raw=raw):
+                self.reset_fetch()
+                final = job_log().encode()
+                self.fetch([{"code": 1, "stdout": b"PARTIAL", "stderr": raw}, {"stdout": final}])
+                self.assertEqual(self.target.read_bytes(), final)
+                self.assert_exact_gets_and_reaped(2)
+                self.assertEqual(self.sleeps, [1.0])
+                self.reset_fetch()
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": raw}] * 3)
+                self.assertEqual(str(caught.exception),
+                                 "GitHub API request failed (endpoint=job_logs; category=transport-dns-temporary; "
+                                 "http=unknown; exit=1; attempts=3).")
+                message = str(caught.exception)
+                for text in ("signed.invalid", "ghs_dns", "api.github.com", "no such host", "resolve host"):
+                    self.assertNotIn(text, message)
+                self.assert_exact_gets_and_reaped(3)
+                self.assertEqual(self.sleeps, [1.0, 2.0])
+
+    def test_dns_markers_keep_terminal_guards_and_http_priority(self):
+        # 403 still wins over a DNS phrase, and terminal exits are never retried.
+        with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=http-permanent; http=403"):
+            self.fetch([{"code": 1, "stderr": b"forbidden HTTP 403: no such host\n"}])
+        self.assert_exact_gets_and_reaped(1)
+        self.reset_fetch()
+        for code, category in ((4, "authentication"), (2, "cli-exit")):
+            with self.subTest(code=code):
+                self.reset_fetch()
+                with self.assertRaisesRegex(InputError, f"endpoint=job_logs; category={category}; http=unknown; exit={code}; attempts=1"):
+                    self.fetch([{"code": code, "stderr": b"no such host\n"}])
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+        self.reset_fetch()
+        with self.assertRaisesRegex(InputError, "category=diagnostic-truncated"):
+            self.fetch([{"code": 1, "stderr": b"no such host\n" + b"x" * 65536}])
+        self.assert_exact_gets_and_reaped(1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_log_failures_stay_unknown_terminal_without_retry(self):
+        for raw in (b'gh: log redirect failed\n',
+                    b'error: failed to copy log to destination: write error\n',
+                    b'Get "https://pipelines.actions.githubusercontent.com": random failure\n'):
+            with self.subTest(raw=raw):
+                self.reset_fetch()
+                with self.assertRaises(InputError) as caught:
+                    self.fetch([{"code": 1, "stderr": raw}])
+                self.assertEqual(str(caught.exception),
+                                 "GitHub API request failed (endpoint=job_logs; category=unclassified; "
+                                 "http=unknown; exit=1; attempts=1).")
+                for text in ("pipelines.actions.githubusercontent.com", "write error", "https://"):
+                    self.assertNotIn(text, str(caught.exception))
+                self.assert_exact_gets_and_reaped(1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_escape_sequences_flag_is_scoped_to_the_exact_job_log_route(self):
+        repo = acquire.REPOSITORY
+        plain = ["gh", "api", "--method", "GET"]
+        opted = ["gh", "api", "--allow-escape-sequences", "--method", "GET"]
+        cases = (
+            (f"repos/{repo}/actions/jobs/155667016809/logs", opted),
+            (f"repos/{repo}/actions/artifacts/55/zip", plain),
+            (f"repos/{repo}/actions/runs/42/attempts/1", plain),
+            (f"repos/{repo}/actions/runs/42/attempts/1/jobs?per_page=100&page=1", plain),
+            (f"repos/{repo}/actions/artifacts/55", plain),
+            ("https://signed.invalid/?token=ghs_x", plain),
+            (f"repos/{repo}/actions/jobs/1/logs?token=secret", plain),
+            (f"repos/{repo}/actions/jobs/1/zip", plain),
+        )
+        for endpoint, prefix in cases:
+            with self.subTest(endpoint=endpoint):
+                self.reset_fetch()
+                self.use_endpoint(endpoint, escape=prefix is opted)
+                self.scenarios = [{"code": 1, "stderr": b"the response contains terminal escape sequences\n"}]
+                with mock.patch.object(acquire.subprocess, "Popen", side_effect=self.popen), \
+                        mock.patch.object(acquire.time, "monotonic", side_effect=lambda: self.now), \
+                        mock.patch.object(acquire.time, "sleep", side_effect=self.sleep):
+                    with self.assertRaises(InputError):
+                        acquire.gh_to_file(self.endpoint, self.target, 4096)
+                self.assertEqual(self.commands, [prefix + [endpoint]])
+                self.assertEqual(self.commands[0].index("--method") + 1, self.commands[0].index("GET"))
+
+    def test_ansi_log_bytes_are_consumed_opaque_for_authentication(self):
+        self.use_endpoint("repos/" + acquire.REPOSITORY + "/actions/jobs/145373664031/logs", escape=True)
+        rows = job_log().splitlines(keepends=True)
+        # Mirror a real runner log: ANSI-coloured command echo plus raw CR/NUL.
+        rows.insert(2, "2026-12-04T00:00:01.0002000Z \x1b[36;1mset -euo pipefail\x1b[0m\r\x00\n")
+        ansi_log = "".join(rows).encode("utf-8")
+        self.scenarios = [{"stdout": ansi_log}]
+        with mock.patch.object(acquire.subprocess, "Popen", side_effect=self.popen), \
+                mock.patch.object(acquire.time, "monotonic", side_effect=lambda: self.now), \
+                mock.patch.object(acquire.time, "sleep", side_effect=self.sleep):
+            acquire.gh_to_file(self.endpoint, self.target, 4096)
+        self.assertEqual(self.target.read_bytes(), ansi_log)
+        self.assert_exact_gets_and_reaped(1)
+        # Literal expectation, independent of the helper's own prefix choice.
+        self.assertEqual(self.commands, [["gh", "api", "--allow-escape-sequences", "--method", "GET",
+                                          "repos/" + acquire.REPOSITORY + "/actions/jobs/145373664031/logs"]])
+        upload = acquire.authenticate_log(self.target.read_text(), job_record("x86_64", 102), "x86_64", SOURCE)
+        self.assertEqual((upload["id"], upload["sha256"]), ("55", "b" * 64))
+
+    def test_escape_sequence_refusal_is_terminal_unclassified_and_redacted(self):
+        self.use_endpoint(f"repos/{acquire.REPOSITORY}/actions/jobs/155667016809/logs", escape=True)
+        raw = (b'the response contains terminal escape sequences; pass --allow-escape-sequences '
+               b'to output it anyway\nhttps://signed.invalid/?token=ghs_esc\n')
+        with self.assertRaises(InputError) as caught:
+            self.fetch([{"code": 1, "stderr": raw}])
+        message = str(caught.exception)
+        self.assertEqual(message,
+                         "GitHub API request failed (endpoint=job_logs; category=unclassified; "
+                         "http=unknown; exit=1; attempts=1).")
+        for text in ("ghs_esc", "signed.invalid", "allow-escape-sequences", "terminal escape"):
+            self.assertNotIn(text, message)
+        self.assert_exact_gets_and_reaped(1)
+        self.assertEqual(self.sleeps, [])
+
     def test_http403_wins_over_transient_words_or_other_http_status(self):
         with self.assertRaisesRegex(InputError, "endpoint=job_logs; category=http-permanent; http=403"):
             self.fetch([{"code": 1, "stderr": b"gh: forbidden (HTTP 403)\nupstream HTTP 503: unexpected EOF\n"}])
@@ -432,6 +561,8 @@ class GhFetchTests(unittest.TestCase):
                  (b"HTTP/2 503 Service Unavailable", "http-transient", 503),
                  (b"net/http: TLS handshake timeout", "transport-timeout", None),
                  (b"dial tcp: temporary failure in name resolution", "transport-dns-temporary", None),
+                 (b"dial tcp: lookup api.github.com: no such host", "transport-dns-temporary", None),
+                 (b"Get \"https://x.invalid\": could not resolve host: api.github.com", "transport-dns-temporary", None),
                  (b"http2: client connection lost", "transport-reset", None),
                  (b"http2: server sent GOAWAY and closed the connection", "transport-http2", None),
                  (b"http2: stream error: INTERNAL_ERROR", "transport-http2", None),

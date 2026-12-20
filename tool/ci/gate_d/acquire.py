@@ -105,7 +105,8 @@ def classify_gh_failure(raw: bytes) -> tuple[bool, str, int | None]:
                              b"server closed idle connection")),
         ("transport-timeout", (b"i/o timeout", b"tls handshake timeout", b"connection timed out",
                                b"context deadline exceeded")),
-        ("transport-dns-temporary", (b"temporary failure in name resolution", b"server misbehaving")),
+        ("transport-dns-temporary", (b"temporary failure in name resolution", b"server misbehaving",
+                                     b"no such host", b"could not resolve host")),
         ("transport-refused", (b"connection refused",)),
         ("transport-http2", (b"http2: server sent goaway", b"http2: stream error")),
     )
@@ -147,8 +148,16 @@ def gh_to_file(endpoint: str, target: Path, maximum: int) -> None:
             if time.monotonic() >= deadline:
                 raise gh_failure("deadline", last_status, last_code, attempt - 1, endpoint)
             last_status = None
+            # gh 2.106+ CopyGuardedContent refuses ANSI-containing text even
+            # when stdout is a file. Only the job-log GET opts into the
+            # documented flag; its stdout is bound exclusively to the fresh
+            # binary file and is never printed. The flag precedes the
+            # --method/GET pair. Every other GET keeps the plain argv.
+            command = ["gh", "api", "--method", "GET", endpoint]
+            if endpoint_label(endpoint) == "job_logs":
+                command = ["gh", "api", "--allow-escape-sequences", "--method", "GET", endpoint]
             try:
-                process = subprocess.Popen(["gh", "api", "--method", "GET", endpoint], stdout=output, stderr=errors)
+                process = subprocess.Popen(command, stdout=output, stderr=errors)
             except OSError:
                 raise gh_failure("launch-error", None, None, attempt, endpoint) from None
             failure = None
