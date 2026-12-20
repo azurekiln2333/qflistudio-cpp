@@ -1,0 +1,22 @@
+{
+  "id": "cross-app-toolchains",
+  "name": "cross-app-toolchains",
+  "title": "Implement the frozen C++ cross-app toolchain boundary",
+  "description": "Add the real Android PIE driver and universal extension, then connect the portable OHOS runtime to the pinned shared receiver and release gates.",
+  "status": "in_progress",
+  "dev_type": "fullstack",
+  "priority": "P1",
+  "creator": "lichengyu",
+  "assignee": "lichengyu",
+  "createdAt": "2026-12-03",
+  "completedAt": null,
+  "branch": "feat/cross-app-toolchains",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/qflistudio-cpp-cross-app-toolchains-20261203",
+  "commit": null,
+  "pr_url": "https://github.com/azurekiln2333/qflistudio-cpp/pull/4",
+  "subtasks": [],
+  "children": [],
+  "relatedFiles": [],
+  "notes": "User explicitly approved creation and continuation of the assigned scope. Next amendment 6 is b3c53351fd01cc3dd6996aa910e9bbbaa302098d; its JSON-only product exception preserves CPP behavior; no-ELF assets and runtime/release gates remain in force. CPP-only Core adoption is approved at accepted implementation 97cad7ed134f6f9f3f1dae00a1a4a51586b4a524, with hosted exact sync/canonicalizer and selected-SDK compilation required. Initial inputs are source-only, single-entry and empty-options. Ordinary-app OHOS grant/revoke/recovery is unsupported per immutable CPP db7a04a and Next 209aaa79 receipts; dependent production publication remains blocked. Isolated Gate D diagnostics are authorized, with no linkOnly adoption. NextUID/uploader/verifier implementation receipts remain undelivered. Coordinator owns Git, PR, hosted validation and final closure."
+}

@@ -35,27 +35,30 @@ class OhosStartup {
   ///
   /// The floor is measured from entry, as in JVMX: after loading only the
   /// remaining time is awaited, concurrently with the settle delay. The
-  /// durations are parameters only so tests can avoid real delays.
+  /// cancellable timer uses the same Zone clock as the other delays.
   Future<void> complete(
     Future<void> Function(ValueChanged<double> onProgress) load, {
     Duration minimum = minimumDisplay,
     Duration settle = settleDelay,
     Duration subscribe = subscribeDelay,
   }) async {
-    final elapsed = Stopwatch()..start();
+    final minimumElapsed = Completer<void>();
+    Timer? minimumTimer;
+    if (minimum <= Duration.zero) {
+      minimumElapsed.complete();
+    } else {
+      minimumTimer = Timer(minimum, minimumElapsed.complete);
+    }
     try {
       await Future<void>.delayed(subscribe);
       unawaited(_reportProgress(0.05));
       await load((progress) => unawaited(_reportProgress(progress)));
-      final remaining = minimum - elapsed.elapsed;
-      await Future.wait([
-        if (remaining > Duration.zero) Future<void>.delayed(remaining),
-        Future<void>.delayed(settle),
-      ]);
+      await Future.wait([minimumElapsed.future, Future<void>.delayed(settle)]);
       // Loading swaps the splash route for the home route and applies the saved
       // theme; wait for that build and layout to finish.
       await _binding.endOfFrame;
     } finally {
+      minimumTimer?.cancel();
       _binding.allowFirstFrame();
     }
   }

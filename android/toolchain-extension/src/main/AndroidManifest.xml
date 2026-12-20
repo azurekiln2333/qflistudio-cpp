@@ -1,0 +1,29 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:label="QFLI C++ Toolchain"
+        android:allowBackup="false"
+        android:hasCode="false"
+        android:extractNativeLibs="true">
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.protocol"
+            android:value="@string/qfli_toolchain_protocol" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.language"
+            android:value="@string/qfli_toolchain_language" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.version"
+            android:value="@string/qfli_toolchain_version" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.actions"
+            android:value="@string/qfli_toolchain_actions" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.commands"
+            android:value="@string/qfli_toolchain_commands" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.assetsVersion"
+            android:value="@string/qfli_toolchain_assets_version" />
+        <meta-data
+            android:name="com.azurekiln.qfli.toolchain.manifest"
+            android:value="@string/qfli_toolchain_manifest" />
+    </application>
+</manifest>

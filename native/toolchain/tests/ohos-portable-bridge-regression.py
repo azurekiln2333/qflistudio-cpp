@@ -86,33 +86,74 @@ async function run(source, {extension = 'c', files = {}, selected, mode} = {}) {
     const filename = path.join(project, name); fs.mkdirSync(path.dirname(filename), {recursive:true});
     fs.writeFileSync(filename, text);
   }
-  let handle;
+  const runId = serial + 1;
   return await new Promise((resolve, reject) => {
-    let out = '', err = '', exits = 0, cancelSent = false;
-    const timer = setTimeout(() => { if (handle) native.cancel(handle); reject(Error(`run ${serial} timed out`)); }, 20000);
-    handle = native.create(options(event => {
-      if (event.kind === 'stdout') {
-        out += event.text;
-        if (mode === 'output-cancel' && !cancelSent && out.includes('started')) {
-          cancelSent = true; native.cancel(handle);
-        }
-      } else if (event.kind === 'stderr') err += event.text;
-      else if (event.kind === 'exit') {
-        clearTimeout(timer); assert.equal(++exits, 1); verifyCleanup();
-        if (handle) { native.destroy(handle); native.destroy(handle); native.cancel(handle); }
-        resolve({code:event.exitCode, out, err});
-      } else reject(Error(`Unexpected event: ${JSON.stringify(event)}`));
-    }));
-    if (mode === 'pre-cancel') native.cancel(handle);
-    const sources = selected ? selected.map(name => path.join(project,name)) :
-      [entry, ...Object.keys(files).filter(name => /\.(?:c|cc|cpp|cxx)$/i.test(name)).map(name => path.join(project,name))];
-    if (serial === 0) assert.equal(native.run(handle, project, entry, [], cache), false);
-    assert.equal(native.run(handle, project, entry, sources, cache), true);
-    assert.equal(native.run(handle, project, entry, sources, cache), false);
-    ++serial;
-    if (mode === 'compile-cancel') setTimeout(() => native.cancel(handle), 30);
-    if (mode === 'destroy') { native.destroy(handle); native.destroy(handle); native.cancel(handle); }
-    if (mode === 'gc') { handle = null; global.gc(); }
+    // The event callback retains only this holder, not a separate external.
+    // GC mode clears it before this synchronous Promise executor unwinds.
+    const owner = { handle: null };
+    let out = '', err = '', exits = 0, cancelSent = false, settled = false;
+    let gcPump = null, gcTurns = 0;
+    function stopGcPump() {
+      if (gcPump !== null) clearTimeout(gcPump);
+      gcPump = null;
+    }
+    function fail(error) {
+      stopGcPump(); clearTimeout(timer);
+      if (settled) throw error;
+      settled = true; reject(error);
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (mode !== 'gc' && owner.handle) native.cancel(owner.handle);
+      } finally {
+        fail(Error(`run ${runId} (${mode ?? 'normal'}) timed out; GC turns=${gcTurns}`));
+      }
+    }, 20000);
+    function collectOnNextTurn() {
+      gcPump = null;
+      if (settled) return;
+      try { global.gc(); ++gcTurns; }
+      catch (error) { fail(error); return; }
+      // Allow deferred native finalizers and worker events between collections.
+      // Bound both collection attempts and the original 20-second wait.
+      if (!settled && gcTurns < 800) gcPump = setTimeout(collectOnNextTurn, 25);
+    }
+    try {
+      owner.handle = native.create(options(event => {
+        try {
+          if (event.kind === 'stdout') {
+            out += event.text;
+            if (mode === 'output-cancel' && !cancelSent && out.includes('started')) {
+              cancelSent = true; native.cancel(owner.handle);
+            }
+          } else if (event.kind === 'stderr') err += event.text;
+          else if (event.kind === 'exit') {
+            stopGcPump(); clearTimeout(timer);
+            assert.equal(++exits, 1); verifyCleanup();
+            if (mode !== 'gc' && owner.handle) {
+              native.destroy(owner.handle); native.destroy(owner.handle); native.cancel(owner.handle);
+            }
+            settled = true; resolve({code:event.exitCode, out, err});
+          } else fail(Error(`Unexpected event: ${JSON.stringify(event)}`));
+        } catch (error) { fail(error); }
+      }));
+      if (mode === 'pre-cancel') native.cancel(owner.handle);
+      const sources = selected ? selected.map(name => path.join(project,name)) :
+        [entry, ...Object.keys(files).filter(name => /\.(?:c|cc|cpp|cxx)$/i.test(name)).map(name => path.join(project,name))];
+      if (serial === 0) assert.equal(native.run(owner.handle, project, entry, [], cache), false);
+      assert.equal(native.run(owner.handle, project, entry, sources, cache), true);
+      assert.equal(native.run(owner.handle, project, entry, sources, cache), false);
+      ++serial;
+      if (mode === 'compile-cancel') setTimeout(() => native.cancel(owner.handle), 30);
+      if (mode === 'destroy') { native.destroy(owner.handle); native.destroy(owner.handle); native.cancel(owner.handle); }
+      if (mode === 'gc') {
+        assert.equal(typeof global.gc, 'function', 'GC lifecycle coverage requires --expose-gc');
+        owner.handle = null;
+        // Do not assume a same-turn collection finalizes a just-returned NAPI
+        // external. Only GC/finalization may stop this case: no cancel/destroy.
+        gcPump = setTimeout(collectOnNextTurn, 0);
+      }
+    } catch (error) { fail(error); }
   });
 }
 (async () => {
@@ -293,12 +334,225 @@ std::this_thread::sleep_for(std::chrono::milliseconds(1));return 0;}`,{extension
   native.destroy(invalidTerminal);
   console.log('PASS: actual terminal version/help, preprocessing to stdout, clang++ C-extension input, C/C++/EH, object linking, argv, cwd, quoted paths/defines, diagnostics, cancel/recovery and confinement');
   await require(path.join(fixtures,'../../../native/toolchain/tests/code-analysis-regression.cjs'))(native,project,cache,sdk);
-  verifyCleanup(); console.log(`PASS: ${serial} actual in-process compiler/interpreter runs; exit follows cleanup`);
+
+  const { Worker } = require('node:worker_threads');
+  const { promisify } = require('node:util');
+  const execFile = promisify(require('node:child_process').execFile);
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function resetInterop(source, extension='c', files={}) {
+    for(const name of fs.readdirSync(project)) fs.rmSync(path.join(project,name),{recursive:true,force:true});
+    const entry=path.join(project,`interop.${extension}`);
+    fs.writeFileSync(entry,source);
+    for(const [name,text] of Object.entries(files)) {
+      const filename=path.join(project,name);fs.mkdirSync(path.dirname(filename),{recursive:true});fs.writeFileSync(filename,text);
+    }
+    return entry;
+  }
+  async function awaitGuest(marker='started') {
+    const deadline=Date.now()+10000;
+    while(!fs.existsSync(path.join(project,marker))) {
+      assert.ok(Date.now()<deadline,'actual guest must reach cancellation boundary');await delay(5);
+    }
+  }
+  function interopRequest(entry, overrides={}) {
+    return {action:'run',projectPath:project,entryFile:entry,cacheDirectory:cache,
+      stdinPresent:false,stdin:new Uint8Array(),argv:[],timeoutMs:15000,...overrides};
+  }
+  function interopHandle() {
+    const lease=native.reserveBackend(cache);assert.ok(lease);
+    return {lease,handle:native.createInterop({toolchainRoot:sdk,backendLease:lease})};
+  }
+  async function invokeInterop(entry, overrides={}, beforeAwait) {
+    const owned=interopHandle();
+    // Another operation/runtime must not gain unbounded pool occupancy: even
+    // UV_THREADPOOL_SIZE=1 must allow start followed immediately by a stop wait.
+    const pending=native.startInterop(owned.handle,interopRequest(entry,overrides));
+    assert.ok(pending instanceof Promise);
+    assert.equal(native.releaseBackend(owned.lease),false,'a launched lease cannot bypass cleanup');
+    if(beforeAwait) await beforeAwait(owned,pending);
+    const outcome=await pending;
+    assert.ok(Buffer.byteLength(outcome.text,'utf8')<=4096);
+    assert.ok(outcome.artifact instanceof Uint8Array);
+    const stopped=await native.stopAndRelease(owned.handle);
+    assert.deepEqual(stopped,{runtimeStopped:true,resourcesReleased:true});
+    assert.deepEqual(await native.stopAndRelease(owned.handle),stopped);
+    verifyCleanup();
+    return outcome;
+  }
+  const inspectInput='#include <stdio.h>\nint main(int n,char **v){int c=getchar();printf("%d:%s:%s\\n",n,n>1?v[1]:"none",c==EOF?"EOF":c==88?"X":"other");return 0;}';
+  let interopEntry=resetInterop(inspectInput,'c',{'input.txt':'X\n','other.c':'int main(void){return 99;}'});
+  result=await invokeInterop(interopEntry,{argv:['space 鸿蒙😀'],stdinPresent:true,stdin:new Uint8Array()});
+  assert.equal(result.exitCode,0);assert.equal(result.text,'2:space 鸿蒙😀:EOF\n');assert.equal(result.artifact.length,0);
+  result=await invokeInterop(interopEntry,{argv:['arg']});assert.equal(result.text,'2:arg:X\n');
+  result=await invokeInterop(interopEntry,{stdinPresent:true,stdin:Uint8Array.from([88,10])});assert.equal(result.text,'1:none:X\n');
+  const mutableInput=Uint8Array.from([88]);
+  result=await invokeInterop(interopEntry,{stdinPresent:true,stdin:mutableInput},async()=>{mutableInput[0]=89;});
+  assert.equal(result.text,'1:none:X\n','native input bytes freeze before the async worker starts');
+  const fallbackEntry=resetInterop('#include <stdio.h>\nint main(void){FILE*f=fopen("input.txt","a");fputs("Y",f);fclose(f);int n=0;while(getchar()!=EOF)++n;printf("%d\\n",n);}', 'c', {'input.txt':'X'});
+  result=await invokeInterop(fallbackEntry);assert.equal(result.text,'1\n','guest appends cannot extend finite captured stdin');
+  interopEntry=resetInterop(inspectInput);
+  result=await invokeInterop(interopEntry);assert.equal(result.text,'1:none:EOF\n');
+
+  interopEntry=resetInterop('#include <stdio.h>\n#include "answer.h"\nint main(void){FILE *f=fopen("ran-main","w");fputs("ran",f);fclose(f);printf("%d\\n",ANSWER);return 0;}',
+    'c',{'include/answer.h':'#define ANSWER 42','unselected.c':'#error must not compile this file'});
+  result=await invokeInterop(interopEntry,{action:'compile'});
+  assert.equal(result.exitCode,0);assert.equal(result.text,'');assert.equal(fs.existsSync(path.join(project,'ran-main')),false);
+  assert.deepEqual([...result.artifact.slice(0,8)],[0,97,115,109,1,0,0,0]);
+  const independentArtifact=Buffer.from(result.artifact);
+  const retained=path.join(base,'grant-owned');fs.mkdirSync(retained);
+  fs.writeFileSync(path.join(retained,'program.wasm'),independentArtifact);
+  fs.unlinkSync(interopEntry);verifyCleanup();
+  assert.deepEqual(fs.readFileSync(path.join(retained,'program.wasm')),independentArtifact);
+  interopEntry=resetInterop('#include <iostream>\n#include <stdexcept>\nint main(){try{throw std::runtime_error("interop C++");}catch(const std::exception&e){std::cout<<e.what()<<"\\n";}}','cpp');
+  result=await invokeInterop(interopEntry);assert.equal(result.exitCode,0);assert.equal(result.text,'interop C++\n');
+  assert.deepEqual(fs.readFileSync(path.join(retained,'program.wasm')),independentArtifact);
+  console.log('PASS: actual source-only single-entry interop C/C++, compile never invokes main, retained WASI bytes survive scratch/source removal, exact finite stdin/argv');
+
+  const validation=interopHandle();
+  for(const invalid of [
+    {options:{unexpected:true}},{sources:[interopEntry]},{stdinPresent:false,stdin:Uint8Array.from([88])},
+    {action:'compile',stdinPresent:true},{argv:Array(65).fill('x')},{argv:['x'.repeat(4097)]},
+    {argv:Array(5).fill('x'.repeat(4096))},{timeoutMs:0},{timeoutMs:120001},{timeoutMs:1.5},
+    {entryFile:outside},{stdinPresent:true,stdin:Uint8Array.from([0])},
+    {stdinPresent:true,stdin:Uint8Array.from([0xc0,0xaf])},
+    {stdinPresent:true,stdin:new Uint8Array(4097)},
+  ]) assert.throws(()=>native.startInterop(validation.handle,interopRequest(interopEntry,invalid)),e=>e.code==='QFLI_INTEROP_INVALID');
+  assert.deepEqual(await native.stopAndRelease(validation.handle),{runtimeStopped:true,resourcesReleased:true});
+  assert.throws(()=>native.startInterop(validation.handle,interopRequest(interopEntry)),e=>e.code==='QFLI_INTEROP_INVALID');
+  const reentrant=interopHandle();
+  const nested=interopRequest(interopEntry);
+  Object.defineProperty(nested,'action',{enumerable:true,get(){native.cancel(reentrant.handle);return 'compile';}});
+  assert.throws(()=>native.startInterop(reentrant.handle,nested),e=>e.code==='QFLI_INTEROP_INVALID');
+  assert.deepEqual(await native.stopAndRelease(reentrant.handle),{runtimeStopped:true,resourcesReleased:true});
+  verifyCleanup();
+  for(const source of ['int main(void){invalid source;}','int missing(void);int main(void){return missing();}']) {
+    interopEntry=resetInterop(source);result=await invokeInterop(interopEntry,{action:'compile'});
+    assert.notEqual(result.exitCode,0);assert.equal(result.artifact.length,0);assert.match(result.text,/error:|undefined/);
+  }
+
+  interopEntry=resetInterop('#include <unistd.h>\nint main(void){for(int i=0;i<25000;i++){write(1,"鸿蒙😀",10);write(2,"e",1);}return 0;}');
+  result=await invokeInterop(interopEntry,{},async()=>{const end=Date.now()+80;while(Date.now()<end){};});
+  assert.equal(result.exitCode,0);assert.equal(result.outputTruncated,true);
+  assert.ok(result.text.length>0);assert.equal(result.text.includes('\ufffd'),false);
+  interopEntry=resetInterop('#include <unistd.h>\nint main(void){char c=0xff;write(1,&c,1);return 0;}');
+  result=await invokeInterop(interopEntry);assert.equal(result.exitCode,0);assert.equal(result.text,'\ufffd');
+  console.log('PASS: bounded shared UTF-8 stdout/stderr retention with concurrent flood drain and delayed JS consumption');
+
+  interopEntry=resetInterop('#include <stdio.h>\nint main(void){FILE*f=fopen("started","w");fclose(f);for(;;){}}');
+  result=await invokeInterop(interopEntry,{timeoutMs:3000},async()=>{await awaitGuest();});
+  assert.equal(result.exitCode,124);assert.equal(result.artifact.length,0);
+  fs.unlinkSync(path.join(project,'started'));
+  result=await invokeInterop(interopEntry,{},async({handle})=>{await awaitGuest();const stop=native.stopAndRelease(handle);assert.equal(native.stopAndRelease(handle),stop);await stop;});
+  assert.equal(result.exitCode,130);assert.equal(result.artifact.length,0);
+  interopEntry=resetInterop('#include <stdio.h>\n#include <unistd.h>\nint main(void){FILE*f=fopen("started","w");fclose(f);for(;;){write(1,"flood",5);write(2,"error",5);}}');
+  result=await invokeInterop(interopEntry,{},async({handle})=>{await awaitGuest();await delay(100);await native.stopAndRelease(handle);});
+  assert.equal(result.exitCode,130);assert.equal(result.artifact.length,0);assert.equal(result.outputTruncated,true);
+  interopEntry=resetInterop('#include <stdio.h>\n#include <unistd.h>\nint main(void){FILE*f=fopen("started","w");fclose(f);sleep(30);}');
+  result=await invokeInterop(interopEntry,{},async({handle})=>{await awaitGuest();await native.stopAndRelease(handle);});
+  assert.equal(result.exitCode,130);
+  interopEntry=resetInterop(hugeSource);
+  result=await invokeInterop(interopEntry,{action:'compile'},async({handle})=>{await delay(30);native.cancel(handle);});
+  assert.equal(result.exitCode,130);assert.equal(result.artifact.length,0);
+  interopEntry=resetInterop('int main(void){return 0;}');
+  result=await invokeInterop(interopEntry,{action:'compile'},async({handle})=>{native.cancel(handle);});
+  assert.equal(result.exitCode,130);assert.equal(result.artifact.length,0);
+  // A completed native byte export cannot bypass the original deadline merely
+  // because the JS event loop did not deliver its Promise callback in time.
+  result=await invokeInterop(interopEntry,{action:'compile',timeoutMs:1000},async()=>{
+    const end=Date.now()+1300;while(Date.now()<end){}
+  });
+  assert.equal(result.exitCode,124);assert.equal(result.artifact.length,0);
+  const preStopped=interopHandle();
+  assert.deepEqual(await native.stopAndRelease(preStopped.handle),{runtimeStopped:true,resourcesReleased:true});
+  assert.throws(()=>native.startInterop(preStopped.handle,interopRequest(interopEntry)),e=>e.code==='QFLI_INTEROP_INVALID');
+  verifyCleanup();
+
+  async function foreignReservation(worker=false) {
+    const code=worker ? `const {parentPort,workerData}=require('node:worker_threads');const n=require(workerData.addon);const l=n.reserveBackend(workerData.cache);parentPort.postMessage(l===null);if(l)n.releaseBackend(l);` :
+      `const n=require(process.argv[1]);const l=n.reserveBackend(process.argv[2]);process.stdout.write(l===null?'busy':'free');if(l)n.releaseBackend(l);`;
+    if(!worker) return (await execFile(process.execPath,['-e',code,process.argv[2],cache])).stdout==='busy';
+    return await new Promise((resolve,reject)=>{
+      const w=new Worker(code,{eval:true,workerData:{addon:process.argv[2],cache}});
+      w.once('message',resolve);w.once('error',reject);w.once('exit',code=>{if(code!==0)reject(Error(`worker ${code}`));});
+    });
+  }
+  const reserved=native.reserveBackend(cache);assert.ok(reserved);
+  assert.equal(native.reserveBackend(cache),null);assert.equal(await foreignReservation(),true);assert.equal(await foreignReservation(true),true);
+  assert.throws(()=>native.createInterop({toolchainRoot:base,backendLease:reserved}),/missing readable/);
+  assert.equal(native.releaseBackend(reserved),true);
+  const successor=native.reserveBackend(cache);assert.ok(successor);assert.equal(native.releaseBackend(reserved),true);
+  assert.equal(native.reserveBackend(cache),null,'stale release cannot unlock successor');assert.equal(native.releaseBackend(successor),true);
+  const otherCache=path.join(base,'other-cache');fs.mkdirSync(otherCache);
+  const mismatch=interopHandle();
+  assert.throws(()=>native.startInterop(mismatch.handle,interopRequest(interopEntry,{cacheDirectory:otherCache})),e=>e.code==='QFLI_INTEROP_BUSY');
+  assert.deepEqual(await native.stopAndRelease(mismatch.handle),{runtimeStopped:true,resourcesReleased:true});
+  const editorLease=native.reserveBackend(cache);assert.ok(editorLease);
+  const explicitEditor=native.create({...options(()=>{}),backendLease:editorLease});
+  assert.equal(native.run(explicitEditor,project,interopEntry,[interopEntry],otherCache),false);
+  assert.equal(native.releaseBackend(editorLease),true);native.destroy(explicitEditor);
+
+  interopEntry=resetInterop('#include <unistd.h>\nint main(void){sleep(2);return 0;}');
+  const blocked=interopHandle();
+  assert.throws(()=>native.createInterop({toolchainRoot:sdk,backendLease:blocked.lease}),/unconsumed/);
+  const blockedEntry=interopEntry;
+  const running=native.startInterop(blocked.handle,interopRequest(blockedEntry,{timeoutMs:15000}));
+  const editor=native.create(options(()=>{}));
+  assert.equal(native.run(editor,project,blockedEntry,[blockedEntry],cache),false);
+  assert.equal(native.analyze(editor,project,blockedEntry,false,[{path:blockedEntry,text:'int main(void){return 0;}'}],cache),false);
+  assert.equal(native.terminal(editor,project,project,'clang',['--version'],cache),false);
+  assert.equal(await foreignReservation(),true);
+  native.cancel(blocked.handle);
+  const blockedOutcome=await running;assert.equal(blockedOutcome.exitCode,130);
+  assert.deepEqual(await native.stopAndRelease(blocked.handle),{runtimeStopped:true,resourcesReleased:true});native.destroy(editor);
+  // Reverse direction: ordinary editor compiler owns the same backend until exit.
+  interopEntry=resetInterop('#include <unistd.h>\nint main(void){sleep(30);}');
+  const editorDone=new Promise((resolve,reject)=>{
+    const h=native.create(options(e=>{if(e.kind==='exit'){native.destroy(h);resolve(e.exitCode);}}));
+    assert.equal(native.run(h,project,interopEntry,[interopEntry],cache),true);
+    assert.equal(native.reserveBackend(cache),null);setTimeout(()=>native.cancel(h),200);
+    setTimeout(()=>reject(Error('editor exclusion timeout')),15000).unref();
+  });
+  assert.equal(await editorDone,130);verifyCleanup();assert.equal(await foreignReservation(),false);
+  console.log('PASS: real directory-FD/process owner arbitration across editor run/analyze/terminal, worker runtimes and child processes, cache identity and stale/single-use leases');
+
+  // Run as an ordinary UID so unlink permissions produce an actual cleanup
+  // failure instead of a synthetic success/exit inference (host tests may be root).
+  const cleanupScript=path.join(base,'cleanup-failure.cjs');
+  fs.writeFileSync(cleanupScript,String.raw`
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const n=require(process.argv[2]),base=process.argv[3],sdk=process.argv[4];
+(async()=>{
+ const project=path.join(base,'project'),cache=path.join(base,'cache');fs.mkdirSync(project);fs.mkdirSync(cache);
+ const entry=path.join(project,'main.c');fs.writeFileSync(entry,'#include <stdio.h>\n#include <unistd.h>\nint main(void){FILE*f=fopen("started","w");fclose(f);sleep(1);return 0;}');
+ const lease=n.reserveBackend(cache),handle=n.createInterop({toolchainRoot:sdk,backendLease:lease});
+ const pending=n.startInterop(handle,{action:'run',projectPath:project,entryFile:entry,cacheDirectory:cache,stdinPresent:false,stdin:new Uint8Array(),argv:[],timeoutMs:15000});
+ const waitDeadline=Date.now()+10000;
+ while(!fs.existsSync(path.join(project,'started'))){assert.ok(Date.now()<waitDeadline,'real guest must start');await new Promise(r=>setTimeout(r,5));}
+ fs.chmodSync(cache,0o500);
+ const out=await pending;assert.notEqual(out.exitCode,0);assert.equal(out.artifact.length,0);
+ assert.deepEqual(await n.stopAndRelease(handle),{runtimeStopped:true,resourcesReleased:false});
+ assert.equal(n.releaseBackend(lease),false);assert.equal(n.reserveBackend(cache),null);
+ fs.chmodSync(cache,0o700);
+ assert.deepEqual(await n.stopAndRelease(handle),{runtimeStopped:true,resourcesReleased:true});
+ assert.deepEqual(fs.readdirSync(cache),[]);const next=n.reserveBackend(cache);assert.ok(next);assert.equal(n.releaseBackend(next),true);
+ console.log('PASS: actual scratch deletion failure retains native ownership until checked cleanup retry');
+})().catch(e=>{console.error(e);process.exit(1)});
+`);
+  const cleanupBase=path.join(base,'cleanup-owned');fs.mkdirSync(cleanupBase);
+  const launch={};
+  if(process.getuid && process.getuid()===0) {
+    fs.chmodSync(base,0o755);fs.chmodSync(cleanupScript,0o644);fs.chmodSync(process.argv[2],0o755);
+    fs.chownSync(cleanupBase,65534,65534);launch.uid=65534;launch.gid=65534;
+  }
+  const cleanup=await execFile(process.execPath,[cleanupScript,process.argv[2],cleanupBase,sdk],{...launch,timeout:25000});
+  assert.equal(cleanup.stderr,'');process.stdout.write(cleanup.stdout);
+  verifyCleanup(); console.log(`PASS: ${serial} legacy runs plus actual interop compilation/runtime/cleanup gates; no editor event-path replacement`);
 })().catch(error => { console.error(error); process.exit(1); });
 ''')
     completed = subprocess.run([node, '--expose-gc', str(script), str(addon), str(work), str(resources),
                                 str(root / 'test/fixtures/portable_wasm')],
-                               capture_output=True, text=True, timeout=180)
+                               capture_output=True, text=True, timeout=300,
+                               env={**os.environ, 'UV_THREADPOOL_SIZE': '1'})
     print(completed.stdout, end='', flush=True)
     assert completed.returncode == 0, completed.stderr
     assert not completed.stderr, f'Process stderr escaped the event pipe: {completed.stderr}'

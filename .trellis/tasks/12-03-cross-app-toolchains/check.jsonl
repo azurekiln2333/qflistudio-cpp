@@ -1,0 +1,4 @@
+{"file":"AGENTS.md","reason":"Hosted checks only and separate source evidence"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/prd.md","reason":"Acceptance boundaries"}
+{"file":".trellis/tasks/12-03-cross-app-toolchains/research/contract-receipt.md","reason":"Amended contract and unresolved external pins"}
+{"file":".trellis/spec/backend/app-installers.md","reason":"Preserve product delivery and signing boundary"}

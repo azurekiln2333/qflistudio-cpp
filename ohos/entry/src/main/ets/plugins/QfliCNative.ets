@@ -17,7 +17,7 @@
  *
  *   registerQfliNativeChannel(flutterEngine);
  */
-import qfliRunner, { RunnerHandle, RunnerOptions, RunnerEvent, AnalysisDocument } from 'libqfli_ohos_runner.so';
+import qfliRunner, { BackendLease, RunnerHandle, RunnerOptions, RunnerEvent, AnalysisDocument } from 'libqfli_ohos_runner.so';
 import {
   FlutterEngine,
   MethodChannel,
@@ -100,9 +100,15 @@ class ActiveRun {
   finished = false;
   stdoutTail = '';
   stderrTail = '';
+  backendLease: BackendLease;
+  cacheDirectory: string;
+  preparationQuiesced = false;
+  preparationReleased = false;
 
-  constructor(runId: string) {
+  constructor(runId: string, backendLease: BackendLease, cacheDirectory: string) {
     this.runId = runId;
+    this.backendLease = backendLease;
+    this.cacheDirectory = cacheDirectory;
   }
 }
 
@@ -291,6 +297,52 @@ let activeRun: ActiveRun | null = null;
 let eventSink: EventSink | null = null;
 let toolchainRoot: string | null = null;
 
+/** Shared verified resource preparation. Call only while holding a backend lease. */
+export async function prepareQfliNativeToolchain(context: common.Context): Promise<string> {
+  if (toolchainRoot === null || !isToolchainReady(toolchainRoot)) {
+    toolchainRoot = await prepareToolchain(context);
+  }
+  if (!isToolchainReady(toolchainRoot)) throw new Error('WASI toolchain is not ready.');
+  return toolchainRoot;
+}
+
+function releasePreparationArchive(cacheDirectory: string): boolean {
+  const archive = `${cacheDirectory}/qfli-ohos-wasi.zip`;
+  try {
+    if (fs.accessSync(archive)) fs.unlinkSync(archive);
+    return !fs.accessSync(archive);
+  } catch { return false; }
+}
+
+/** Uncancelled cleanup, after prepareQfliNativeToolchain has actually settled. */
+export function releaseQfliNativePreparation(context: common.Context): boolean {
+  return releasePreparationArchive(context.cacheDir);
+}
+
+function reserveEditorRun(
+  runId: string, result: MethodResult, context: common.Context, busyMessage: string,
+): ActiveRun | null {
+  if (activeRun !== null && activeRun.finished) releaseRun(activeRun);
+  if (activeRun !== null) {
+    result.error('runner_busy', busyMessage, null);
+    return null;
+  }
+  try {
+    const lease = qfliRunner.reserveBackend(context.cacheDir);
+    if (lease === null || lease === undefined) {
+      result.error('runner_busy', busyMessage, null);
+      return null;
+    }
+    const run = new ActiveRun(runId, lease, context.cacheDir);
+    activeRun = run;
+    return run;
+  } catch (error) {
+    const failure = error as Error;
+    result.error('QFLI_NATIVE_FAILED', failure.message, null);
+    return null;
+  }
+}
+
 /** 把原生事件派发到 Flutter 的 EventChannel 上，带上 runId 让 Dart 端过滤。 */
 function emit(runId: string, event: RunnerEvent): void {
   if (eventSink === null) {
@@ -405,15 +457,9 @@ function start(call: MethodCall, result: MethodResult, context: common.Context):
     result.error('missing_listener', '编译运行输出通道未连接。', null);
     return;
   }
-  if (activeRun !== null) {
-    result.error('runner_busy', '已有程序正在编译或运行。', null);
-    return;
-  }
-
-  // 工具链首次使用需要解压（可能几十秒）。整个准备过程异步进行，
-  // 避免阻塞 ArkTS 主线程；结果回来之前先把 run 占住，防止并发 start。
-  const run = new ActiveRun(runId);
-  activeRun = run;
+  // Reserve natively before asynchronous resource preparation, also across Abilities.
+  const run = reserveEditorRun(runId, result, context, '已有程序正在编译或运行。');
+  if (run === null) return;
   startAfterPrepare(run, result, context, (handle: RunnerHandle) =>
     qfliRunner.run(handle, projectPath, entryFile, sources, context.cacheDir) as boolean);
 }
@@ -460,12 +506,8 @@ function analyzeStart(call: MethodCall, result: MethodResult, context: common.Co
     result.error('missing_listener', '语法检查通道未连接。', null);
     return;
   }
-  if (activeRun !== null) {
-    result.error('runner_busy', '编译工具链正在使用中。', null);
-    return;
-  }
-  const run = new ActiveRun(runId);
-  activeRun = run;
+  const run = reserveEditorRun(runId, result, context, '编译工具链正在使用中。');
+  if (run === null) return;
   startAfterPrepare(run, result, context, (handle: RunnerHandle) =>
     qfliRunner.analyze(handle, projectPath, activeFile, language === 'cpp', documents, context.cacheDir) as boolean);
 }
@@ -505,13 +547,8 @@ function terminalStart(call: MethodCall, result: MethodResult, context: common.C
     result.error('missing_listener', '编译运行输出通道未连接。', null);
     return;
   }
-  if (activeRun !== null) {
-    result.error('runner_busy', '已有程序正在编译或运行。', null);
-    return;
-  }
-
-  const run = new ActiveRun(runId);
-  activeRun = run;
+  const run = reserveEditorRun(runId, result, context, '已有程序正在编译或运行。');
+  if (run === null) return;
   startAfterPrepare(run, result, context, (handle: RunnerHandle) =>
     qfliRunner.terminal(handle, projectPath, workingDirectory, command, arguments_, context.cacheDir) as boolean);
 }
@@ -530,16 +567,11 @@ async function startAfterPrepare(
 ): Promise<void> {
   // 工具链准备可能失败（资源缺失/解压失败）。这种情况按 available:false 处理，
   // 让 Dart 侧保留既有回退路径，而不是报一个无法恢复的错误。
+  let root: string;
   try {
-    if (toolchainRoot === null || !isToolchainReady(toolchainRoot)) {
-      toolchainRoot = await prepareToolchain(context);
-    }
-    if (!isToolchainReady(toolchainRoot)) {
-      activeRun = null;
-      result.success({ 'available': false });
-      return;
-    }
+    root = await prepareQfliNativeToolchain(context);
   } catch (error) {
+    run.preparationQuiesced = true;
     if (run.cancelled) {
       result.success({ 'available': true });
       finishRun(run, 130);
@@ -547,7 +579,17 @@ async function startAfterPrepare(
     }
     const failure = error as Error;
     console.error(`QFLI_OHOS_TOOLCHAIN_PREPARE_FAILED ${failure.message}`);
-    activeRun = null;
+    run.finished = true;
+    releaseRun(run);
+    result.success({ 'available': false });
+    return;
+  }
+  run.preparationQuiesced = true;
+  // Verify temporary archive cleanup before native dispatch can release its lease.
+  run.preparationReleased = releasePreparationArchive(run.cacheDirectory);
+  if (!run.preparationReleased) {
+    run.finished = true;
+    releaseRun(run);
     result.success({ 'available': false });
     return;
   }
@@ -561,7 +603,8 @@ async function startAfterPrepare(
 
   try {
     const handle = qfliRunner.create({
-      toolchainRoot,
+      toolchainRoot: root,
+      backendLease: run.backendLease,
       onEvent: (event: RunnerEvent) => {
         if (run.finished) {
           return;
@@ -579,7 +622,8 @@ async function startAfterPrepare(
     run.handle = handle;
   } catch (error) {
     const failure = error as Error;
-    activeRun = null;
+    run.finished = true;
+    releaseRun(run);
     result.error('QFLI_NATIVE_FAILED', failure.message, null);
     return;
   }
@@ -587,6 +631,10 @@ async function startAfterPrepare(
   result.success({ 'available': true });
 
   try {
+    if (run.cancelled) {
+      finishRun(run, 130);
+      return;
+    }
     const accepted = launch(run.handle as RunnerHandle);
     if (!accepted) {
       emit(run.runId, { kind: 'stderr', text: '原生桥拒绝了这次请求。' });
@@ -621,17 +669,23 @@ function cancel(call: MethodCall): void {
 
 /** 释放一次运行的句柄并允许下一次 start。 */
 function releaseRun(run: ActiveRun): void {
+  if (!run.preparationQuiesced) return;
+  if (!run.preparationReleased) {
+    run.preparationReleased = releasePreparationArchive(run.cacheDirectory);
+    if (!run.preparationReleased) return;
+  }
   if (run.handle !== null) {
     try {
       qfliRunner.destroy(run.handle);
-    } catch (error) {
-      // 句柄已经失效，忽略。
-    }
-    run.handle = null;
+      run.handle = null;
+    } catch { return; }
   }
-  if (activeRun === run) {
-    activeRun = null;
-  }
+  // For launched work this succeeds only after the worker verified teardown.
+  // A false/throw keeps this editor owner busy and is retried on the next start.
+  try {
+    if (!qfliRunner.releaseBackend(run.backendLease)) return;
+  } catch { return; }
+  if (activeRun === run) activeRun = null;
 }
 
 /** 把原生编译运行后端注册到 Flutter 引擎上。 */

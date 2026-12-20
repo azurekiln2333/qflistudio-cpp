@@ -54,7 +54,7 @@ $GITHUB_WORKSPACE/
 
 - The workflow pins the core, both Flutter trees and every action by commit.
   After a clone, compare `git rev-parse HEAD` with the pinned commit.
-- Core is pinned to `8e031313ffc8d531c5a6b4d131f721f35da04c86`.
+- Core is pinned to `97cad7ed134f6f9f3f1dae00a1a4a51586b4a524`.
   The Flutter validation job and five stock Flutter platform jobs invoke
   core's `prepare_flutter_core.py` with flavor `official` before resolution.
   The OHOS job invokes flavor `ohos`, which preserves the native view.
@@ -79,7 +79,34 @@ $GITHUB_WORKSPACE/
   `$Target`; do not trim characters or unquote it again. An omitted directory
   keeps the `$EXEDIR\QFLIForge` default. Extract-only mode never starts the app.
 
-### Triggers
+### Accepted Core interop build inputs
+
+- Update `CORE_REVISION`, all seven Core checkout refs and
+  `tool/ci/prepare_core.py` together. `test_prepare_core.py` imports that constant
+  and checks the workflow refs; do not replace this check with a second pin.
+- Only GitHub-hosted runners invoke the accepted Core synchronizer with
+  `--sync` followed by `--check`. Use `ohos/entry/src/main/ets` as consumer root,
+  producing ten exact ETS modules and two provenance files under
+  `interop/shared/core`. Generated receiver sources remain build inputs.
+- Verify source revision, exact inventory, per-file lengths and digests, and
+  the accepted manifest digest before compiling. The source provenance digest
+  ends in LF. The canonical capability digest is exactly 64 lowercase hex
+  bytes without LF; these are different contracts.
+- Run the real Core Dart canonicalizer with the resolved application package
+  config. Its 305-byte empty-profile fixture is test-only and advertises no
+  actions or commands. Check repeat generation, strict byte drift rejection and
+  hosted-only refusal. Keep outputs under `RUNNER_TEMP`.
+- Compile byte-identical synced modules, the actual CPP runtime adapter and
+  native declarations in a disposable Core HAP fixture using the existing CPP
+  SDK bootstrap. Import every module and type-check the runtime factory/start
+  signature. Require a nonempty unsigned HAP before the supplemental CJS tests.
+  Transpilation or injected ports do not replace genuine ArkTS compilation.
+- Record selected `sdk-pkg.json`, bootstrap archive digest, tool versions and
+  source receipts. The locked default is API 26; product target 24 is not an
+  API 24 compiler receipt. Preserve the reviewed paired URL/SHA override route.
+  Fixture compilation supplies no production grant, device or signing proof.
+
+### Workflow triggers
 
 - `push` to `main` and `ci/app-installers`, filtered by paths. The last path
   entry is `'!**/*.md'`: a Markdown-only push starts no run.

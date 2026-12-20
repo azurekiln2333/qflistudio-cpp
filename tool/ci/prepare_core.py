@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 
-CORE_REVISION = "8e031313ffc8d531c5a6b4d131f721f35da04c86"
+CORE_REVISION = "97cad7ed134f6f9f3f1dae00a1a4a51586b4a524"
 CORE_PATH = Path("../qflistudio-core")
 PATCH = Path(__file__).with_name("stock-flutter-core.patch")
 SOURCE_ROOTS = ("lib", "vendor/re_editor/lib")

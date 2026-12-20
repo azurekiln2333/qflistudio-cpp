@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:label="QFLI C++ Gate D Diagnostic"
+        android:debuggable="true"
+        android:testOnly="true"
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="false" />
+    <instrumentation
+        android:name=".GateDInstrumentation"
+        android:targetPackage="com.azurekiln.qfli.cpp.linkdiagnostic"
+        android:functionalTest="true"
+        android:handleProfiling="false"
+        android:label="Gate D diagnostic only" />
+</manifest>
